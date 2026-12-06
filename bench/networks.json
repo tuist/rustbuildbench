@@ -1,0 +1,5 @@
+[
+ {"id": "rack", "name": "Same rack", "rtt_ms": 0.2, "bandwidth_mbps": 10000},
+ {"id": "region", "name": "Cross-region", "rtt_ms": 40, "bandwidth_mbps": 1000},
+ {"id": "broadband", "name": "Office broadband", "rtt_ms": 25, "bandwidth_mbps": 100}
+]

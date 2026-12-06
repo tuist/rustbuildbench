@@ -1,0 +1,8 @@
+{
+ "id": "mbx", "name": "mbx", "category": "Cargo wrapper", "repo": "jdx/mr-boxington", "license": "MIT", 
+ "approach": "Wraps Cargo, manages target directories, shares path-independent outputs.",
+ "draft": true,
+ "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
+ "version": ["mbx", "--version"],
+ "build": ["mbx", "build", "--locked"]
+}

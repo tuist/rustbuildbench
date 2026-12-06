@@ -1,0 +1,7 @@
+{
+ "id": "cargo", "name": "Cargo", "baseline": true, "category": "Baseline",
+ "repo": "rust-lang/cargo", "license": "Apache-2.0 OR MIT",
+ "approach": "Rust's own build tool, with incremental compilation and its target directory.",
+ "version": ["cargo", "--version"],
+ "build": ["cargo", "build", "--locked"]
+}

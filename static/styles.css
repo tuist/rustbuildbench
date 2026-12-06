@@ -271,3 +271,167 @@ footer p {
     padding-bottom: 3rem;
   }
 }
+
+/* Results */
+.sample-banner {
+  background: var(--yellow);
+  color: black;
+  padding: 0.75rem 0;
+  font-size: 1.05rem;
+}
+
+.scenario {
+  margin-bottom: 3rem;
+}
+
+.scenario h3 {
+  font-size: 1.6rem;
+  margin-bottom: 0.25rem;
+}
+
+.scenario p,
+.more {
+  margin: 0 0 1rem;
+  font-size: 1.05rem;
+}
+
+.table-wrap {
+  overflow-x: auto;
+  margin-bottom: 2.5rem;
+}
+
+table.results {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.results th,
+.results td {
+  text-align: left;
+  padding: 0.55rem 0.9rem;
+  border-bottom: 1px solid #dde3e6;
+  white-space: nowrap;
+}
+
+.results thead th {
+  border-bottom: 3px solid var(--ink);
+  font-weight: 700;
+}
+
+.results tbody th {
+  font-weight: 500;
+}
+
+.results tr.tuist th:first-child {
+  box-shadow: inset 4px 0 0 var(--yellow);
+}
+
+.results .net,
+.results .range,
+.results .time {
+  display: block;
+  font-size: 0.85rem;
+  color: #5f6b70;
+  font-weight: 400;
+}
+
+.v-faster {
+  color: var(--green);
+  font-weight: 700;
+}
+
+.v-slower {
+  color: var(--red);
+  font-weight: 700;
+}
+
+.v-close,
+.v-baseline,
+.v-none {
+  color: #5f6b70;
+}
+
+.v-unsupported,
+.v-failed {
+  color: #8a9499;
+  font-style: italic;
+}
+
+.white h2 {
+  margin-top: 1rem;
+}
+
+.narrow {
+  padding-bottom: 3rem;
+}
+
+.narrow h1 {
+  font-size: clamp(2.5rem, 6vw, 4.5rem);
+}
+
+.narrow p {
+  max-width: 52rem;
+}
+
+.disclosure {
+  display: inline-block;
+  background: var(--yellow);
+  color: black;
+  padding: 0.3rem 0.75rem;
+  border-radius: 4px;
+  font-size: 1.05rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.4rem 2rem;
+  margin: 0 0 2rem;
+}
+
+.facts dt {
+  font-weight: 700;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.measured {
+  margin-top: 3rem;
+  font-size: 1.6rem;
+}
+
+.tool-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: 0.5rem 2rem;
+}
+
+.tool-list span {
+  display: block;
+  font-size: 0.95rem;
+  opacity: 0.8;
+}
+
+@media (max-width: 860px) {
+  .facts {
+    grid-template-columns: 1fr;
+  }
+
+  .facts dd {
+    margin-bottom: 0.75rem;
+  }
+
+  .results th,
+  .results td {
+    white-space: normal;
+    padding: 0.5rem 0.4rem;
+    font-size: 0.9rem;
+  }
+}

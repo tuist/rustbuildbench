@@ -1,0 +1,23 @@
+{
+ "id": "kache",
+ "name": "kache",
+ "category": "Compiler cache",
+ "repo": "kunobi-ninja/kache",
+ "license": "Apache-2.0",
+ "approach": "RUSTC_WRAPPER plus daemon; content-addressed store with reflinks and S3 remotes.",
+ "draft": true,
+ "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published. KACHE_DIR is a guess at the store setting.",
+ "version": [
+  "kache",
+  "--version"
+ ],
+ "build": [
+  "cargo",
+  "build",
+  "--locked"
+ ],
+ "env": {
+  "RUSTC_WRAPPER": "kache",
+  "KACHE_DIR": "{store}"
+ }
+}

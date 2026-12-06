@@ -1,0 +1,8 @@
+{
+ "id": "struo", "name": "Struo", "category": "Build system", "repo": "tuist/struo", "license": "MIT", "tuist": true,
+ "approach": "Derives a per-crate action graph from Cargo and caches each action locally or remotely.",
+ "draft": true,
+ "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
+ "version": ["struo", "--version"],
+ "build": ["struo", "build"]
+}

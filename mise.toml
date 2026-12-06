@@ -2,10 +2,15 @@
 node = "24.11.0"
 "npm:wrangler" = "4.171.0"
 
-[tasks.dev]
-description = "Serve the site locally"
-run = "wrangler dev"
+[tasks.build]
+description = "Build the site into public/ from real results only"
+run = "node scripts/build.mjs"
+
+[tasks.preview]
+description = "Build the site with sample data and serve it"
+run = ["PREVIEW=1 node scripts/build.mjs", "python3 -m http.server 8787 --directory public"]
 
 [tasks.deploy]
-description = "Deploy the worker and its assets to Cloudflare"
+description = "Build and deploy the worker and its assets to Cloudflare"
+depends = ["build"]
 run = "wrangler deploy"

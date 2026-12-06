@@ -1,0 +1,8 @@
+{
+ "id": "wild", "name": "wild", "category": "Linker",
+ "repo": "wild-linker/wild", "license": "Apache-2.0 OR MIT",
+ "approach": "An incremental-minded parallel linker; Cargo and rustc are unchanged.",
+ "version": ["wild", "--version"],
+ "build": ["cargo", "build", "--locked"],
+ "env": {"RUSTFLAGS": "-C link-arg=--ld-path=wild", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER": "clang"}
+}

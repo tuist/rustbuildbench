@@ -1,0 +1,8 @@
+{
+ "id": "mitts", "name": "Mitts", "category": "Cargo replacement", "repo": "alex09x/mitts", "license": "Apache-2.0", 
+ "approach": "Plans the build itself and calls rustc directly; machine-wide local store.",
+ "draft": true,
+ "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
+ "version": ["mitts", "--version"],
+ "build": ["mitts", "build", "--locked"]
+}

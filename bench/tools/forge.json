@@ -1,0 +1,8 @@
+{
+ "id": "forge", "name": "Forge", "category": "Codegen backend + store", "repo": "0xtlt/forge", "license": "Apache-2.0", "experimental": true, "changes_codegen": true,
+ "approach": "Replaces LLVM code generation and shares outputs through a copy-on-write store.",
+ "draft": true,
+ "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
+ "version": ["forge", "--version"],
+ "build": ["forge", "build", "--locked"]
+}
