@@ -1,0 +1,51 @@
+<!doctype html>
+<!-- Source of public/og.png. Regenerate with og/render.sh after editing. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Alfa+Slab+One&family=Fira+Sans:wght@400;700&display=swap"
+    />
+    <style>
+      html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
+      body {
+        font-family: "Fira Sans", sans-serif;
+        color: #2a3439;
+        background: white;
+        display: flex;
+        flex-direction: column;
+      }
+      .top { flex: 1; padding: 64px 72px 0; position: relative; }
+      .brand { font-family: "Alfa Slab One", serif; font-size: 30px; }
+      h1 {
+        font-family: "Alfa Slab One", serif;
+        font-weight: normal;
+        font-size: 104px;
+        line-height: 1;
+        margin: 44px 0 24px;
+      }
+      .tagline { font-size: 38px; line-height: 1.3; margin: 0; }
+      .bars { position: absolute; right: 72px; top: 52px; display: flex; gap: 12px; align-items: flex-end; height: 64px; }
+      .bars span { width: 22px; background: #ffc832; border-radius: 3px; }
+      .strip { display: flex; height: 132px; color: white; font-size: 30px; font-weight: 700; }
+      .strip div { display: flex; align-items: center; padding: 0 72px; white-space: nowrap; }
+      .green { flex: 1.25; }
+      .purple { flex: 1; }
+      .green { background: #0b7261; }
+      .purple { background: #2e2459; justify-content: flex-end; }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <div class="brand">rustbuildbench.com</div>
+      <div class="bars"><span style="height: 24px"></span><span style="height: 42px"></span><span style="height: 64px"></span></div>
+      <h1>Rust Build Bench</h1>
+      <p class="tagline">How fast do Rust build tools really build?<br />Measured the same way, on the same machines.</p>
+    </div>
+    <div class="strip">
+      <div class="green">38 tools · open data · reproducible</div>
+      <div class="purple">An open benchmark by Tuist</div>
+    </div>
+  </body>
+</html>
