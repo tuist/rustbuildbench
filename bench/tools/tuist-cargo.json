@@ -1,8 +1,0 @@
-{
- "id": "tuist-cargo", "name": "Tuist Cargo cache", "category": "Compiler cache", "repo": "tuist/tuist", "license": "MIT", "tuist": true,
- "approach": "RUSTC_WRAPPER through tuist cargo; caches dependency and workspace units.",
- "draft": true,
- "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
- "version": ["tuist", "version"],
- "build": ["tuist", "cargo", "build", "--locked"]
-}

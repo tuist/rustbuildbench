@@ -10,7 +10,7 @@ result. It uses only the Python standard library.
 
 ```sh
 cd bench
-mise install                    # Python, Rust, sccache, MinIO (see mise.toml)
+mise install                    # Python, Rust, sccache, MinIO, bazel-remote (see mise.toml)
 python3 rbb.py run --tools cargo,sccache --projects ripgrep --runs 10
 python3 rbb.py aggregate ../results/raw/<run> -o ../results/<date>-<host>.json
 ```
@@ -62,31 +62,55 @@ keeps its data. Failed and timed-out builds stay in the file.
 | `hub-edit` | Built, then an item added to `hub_file` | Cargo incremental |
 | `next-commit` | Built at `parent`, then checked out `commit` | Cargo with the parent's `target/` |
 | `worktree` | Built in one worktree, then a new worktree of the same commit | Cargo, no reuse |
+| `churn` | Five consecutive commits, each built in a new worktree; the worktrees are then deleted and the tool's `gc` command runs | Cargo, one `target/` per worktree |
 | `fresh-ci` | Remote cache warmed by building `parent`; empty machine builds `commit` | Cargo, uncached |
 
-## Simulated network for remote caches
+## Remote caches and the simulated network
 
 Remote caches are only as fast as the link to them, so `fresh-ci` runs once per network
-profile in `networks.json`. All remote-capable tools share one S3-compatible store
-(MinIO), and the harness puts a proxy in front of it that:
+profile in `networks.json`. Every tool of a protocol shares one backend, started fresh
+for each sample:
+
+| Protocol | Backend | Endpoint placeholder |
+| --- | --- | --- |
+| S3 | MinIO | `{s3_endpoint}`, `{bucket}` |
+| HTTP cache (Bazel style) | bazel-remote | `{http_endpoint}` |
+| REAPI, gRPC (Bazel style) | bazel-remote | `{reapi_endpoint}` |
+
+The harness reaches each backend only through a proxy written in Python (`ShapingProxy`
+in `rbb.py`). All proxies share one simulated link that:
 
 - delays every chunk by half the round-trip time in each direction, and
 - paces both directions to the profile's bandwidth, shared by all connections, as on
   a real uplink.
 
-The harness counts the bytes that cross the proxy. It needs no root and works on Linux
-and macOS. It does not simulate packet loss or TCP slow start, so real links can be
-slower than the profile. On Linux you can add both on top with `tc qdisc add dev lo
-root netem loss 0.1%` if your kernel has `sch_netem`.
+For each sample it records bytes, TCP connections, the most connections open at once,
+and HTTP/1.1 requests. Those show how a tool copes with latency: one that fetches an
+entry per crate as Cargo reaches it pays a round trip each time and slows down most
+between `rack` and `far`; one that fetches in parallel or prefetches opens more
+connections and holds up. Each adapter also states what it does in `prefetch` (`yes`,
+`parallel`, `no`, or `unconfirmed`).
 
-| Profile | Round trip | Bandwidth |
-| --- | --- | --- |
-| `rack` | 0.2 ms | 10 Gbit/s |
-| `region` | 40 ms | 1 Gbit/s |
-| `broadband` | 25 ms | 100 Mbit/s |
+The proxy needs no root and runs on Linux and macOS. It does not simulate packet loss
+or TCP slow start, so real links can be slower than the profile.
 
-Add a profile to `networks.json` to model your own CI. A hosted cache, such as Tuist's,
-is measured over its real network and labelled as a separate tool.
+| Profile | Round trip | Bandwidth | Isolates |
+| --- | --- | --- | --- |
+| `rack` | 0.2 ms | 10 Gbit/s | best case |
+| `region` | 40 ms | 1 Gbit/s | |
+| `far` | 150 ms | 1 Gbit/s | latency, against `region` |
+| `broadband` | 25 ms | 100 Mbit/s | bandwidth |
+
+Add a profile to `networks.json` to model your own CI. A hosted cache is measured over
+its real network and labelled as a separate tool.
+
+## Disk and cleanup
+
+People running many worktrees run out of disk, so `churn` reports three disk numbers:
+the peak of all live `target/` directories plus the tool's store, what the store holds
+once the worktrees are deleted, and what it holds after the tool's own `gc` command.
+Adapters describe their policy in `gc_policy` and `gc_mode` (`automatic`, `command`, or
+`none`) and list the command in `gc`.
 
 ## Add or change a tool
 
@@ -108,13 +132,19 @@ adapter by pull request; until then it carries `"draft": true` and needs
   "before_build": [["sccache", "--stop-server"]],
   "after_build": [["sccache", "--stop-server"]],
   "clear_store": [],
-  "remote": {"env": {"SCCACHE_BUCKET": "{bucket}", "SCCACHE_ENDPOINT": "{s3_endpoint}"}}
+  "remote": {"protocol": "s3", "env": {"SCCACHE_BUCKET": "{bucket}", "SCCACHE_ENDPOINT": "{s3_endpoint}"}},
+  "remote_protocols": ["S3", "GCS", "Redis"],
+  "prefetch": "no",
+  "gc_mode": "automatic",
+  "gc_policy": "Evicts least recently used entries above SCCACHE_CACHE_SIZE.",
+  "gc": []
 }
 ```
 
 Placeholders: `{store}` (the tool's private cache directory, emptied for cold runs),
 `{tree}` (the checkout), `{work}`, `{cargo_home}`, `{project}`, and for remote caches
-`{s3_endpoint}`, `{bucket}`, `{s3_key}`, `{s3_secret}`, `{s3_region}`. Optional flags:
+`{s3_endpoint}`, `{bucket}`, `{s3_key}`, `{s3_secret}`, `{s3_region}`, `{http_endpoint}`, and
+`{reapi_endpoint}`. Optional flags:
 `baseline`, `tuist` (built by Tuist, marked on every page), `experimental`,
 `changes_codegen`, and `notes`.
 
@@ -130,6 +160,7 @@ Rules for adapters:
 
 Add an entry to `projects.json` with a pinned `commit` and its `parent`, a `leaf_file`
 in a crate nothing depends on, and a `hub_file` in a crate many others depend on.
+Optional `churn_commits` sets how many commits `churn` builds (default 5).
 Projects are chosen in a public issue before results are seen, and are not swapped
 because of results.
 
@@ -140,7 +171,9 @@ because of results.
 numbers and is used only by preview builds. Every result has `tool`, `scenario`,
 `project`, `network`, `status` (`ok`, `failed`, `unsupported`), and when `ok`:
 `wall_s` and `ratio` (`median`, `lo`, `hi`), `cpu_s`, `peak_rss_mb`, `disk_mb`, `runs`,
-`failed_runs`, and `network_mb` for remote scenarios. `noise` lists the A/A spread per
+`failed_runs`; `network_mb`, `network_requests`, `network_connections`, and
+`network_peak_connections` for remote scenarios; `disk_left_mb` and `disk_after_gc_mb`
+for `churn`. `noise` lists the A/A spread per
 scenario.
 
 ## Submitting or disputing a result

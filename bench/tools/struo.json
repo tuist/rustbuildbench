@@ -1,8 +1,20 @@
 {
- "id": "struo", "name": "Struo", "category": "Build system", "repo": "tuist/struo", "license": "MIT", "tuist": true,
+ "id": "struo",
+ "name": "Struo",
+ "category": "Build system",
+ "repo": "tuist/struo",
+ "license": "MIT",
+ "tuist": true,
  "approach": "Derives a per-crate action graph from Cargo and caches each action locally or remotely.",
  "draft": true,
- "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
+ "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published. The remote settings are a guess at Struo's object-storage configuration; S3 is used so Struo shares the same backend as sccache and kache.",
  "version": ["struo", "--version"],
- "build": ["struo", "build"]
+ "build": ["struo", "build"],
+ "gc_policy": "Reference-aware least-recently-used collection down to a size budget (20 GB by default); automatic collection leaves anything used in the last hour alone.",
+ "gc": [["struo", "cache", "gc"]],
+ "remote_protocols": ["S3", "HTTP (struo cache serve)", "REAPI (Tuist)"],
+ "prefetch": "parallel",
+ "prefetch_notes": "Downloads every output of a cache hit concurrently (crates/struo-core/src/outputs/prefetch.rs); whether it fetches ahead of the build is to be confirmed.",
+ "gc_mode": "automatic",
+ "remote": {"protocol": "s3", "env": {"STRUO_CACHE_URL": "s3://{bucket}?endpoint={s3_endpoint}&region={s3_region}", "AWS_ACCESS_KEY_ID": "{s3_key}", "AWS_SECRET_ACCESS_KEY": "{s3_secret}"}}
 }

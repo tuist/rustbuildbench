@@ -1,8 +1,16 @@
 {
- "id": "mold", "name": "mold", "category": "Linker",
- "repo": "rui314/mold", "license": "MIT",
+ "id": "mold",
+ "name": "mold",
+ "category": "Linker",
+ "repo": "rui314/mold",
+ "license": "MIT",
  "approach": "A parallel linker; Cargo and rustc are unchanged.",
  "version": ["mold", "--version"],
  "build": ["cargo", "build", "--locked"],
- "env": {"RUSTFLAGS": "-C link-arg=-fuse-ld=mold"}
+ "env": {"RUSTFLAGS": "-C link-arg=-fuse-ld=mold"},
+ "gc_policy": "Linker only; keeps no cache of its own.",
+ "remote_protocols": [],
+ "prefetch": "no",
+ "prefetch_notes": "Linker only.",
+ "gc_mode": "none"
 }

@@ -5,5 +5,6 @@
  {"id": "hub-edit", "name": "Hub edit", "summary": "One item added to a crate many others depend on.", "baseline": "Cargo incremental, target directory intact"},
  {"id": "next-commit", "name": "Next commit", "summary": "A real parent-to-child commit from the project's history.", "baseline": "Cargo with the parent commit's target directory"},
  {"id": "worktree", "name": "Second worktree", "headline": true, "summary": "A new git worktree of a commit already built in another worktree.", "baseline": "Cargo with no reuse"},
+ {"id": "churn", "name": "Many worktrees", "headline": true, "summary": "Five consecutive commits, each built in a new worktree that is then deleted. Measures build time, peak disk, the disk left behind, and the disk left after the tool's own cleanup.", "baseline": "Cargo, one target directory per worktree"},
  {"id": "fresh-ci", "name": "Fresh CI machine", "headline": true, "remote": true, "summary": "An empty machine with a remote cache warmed at the parent commit, reached over a simulated network; restore and save included.", "baseline": "Cargo uncached"}
 ]

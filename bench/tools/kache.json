@@ -7,17 +7,12 @@
  "approach": "RUSTC_WRAPPER plus daemon; content-addressed store with reflinks and S3 remotes.",
  "draft": true,
  "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published. KACHE_DIR is a guess at the store setting.",
- "version": [
-  "kache",
-  "--version"
- ],
- "build": [
-  "cargo",
-  "build",
-  "--locked"
- ],
- "env": {
-  "RUSTC_WRAPPER": "kache",
-  "KACHE_DIR": "{store}"
- }
+ "version": ["kache", "--version"],
+ "build": ["cargo", "build", "--locked"],
+ "env": {"RUSTC_WRAPPER": "kache", "KACHE_DIR": "{store}"},
+ "gc_policy": "The local store has a disk budget (local_max_size); Cargo target directories are budgeted separately.",
+ "remote_protocols": ["S3"],
+ "prefetch": "unconfirmed",
+ "prefetch_notes": "To be confirmed by the maintainers.",
+ "gc_mode": "automatic"
 }

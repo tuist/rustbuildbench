@@ -1,7 +1,16 @@
 {
- "id": "cargo", "name": "Cargo", "baseline": true, "category": "Baseline",
- "repo": "rust-lang/cargo", "license": "Apache-2.0 OR MIT",
+ "id": "cargo",
+ "name": "Cargo",
+ "baseline": true,
+ "category": "Baseline",
+ "repo": "rust-lang/cargo",
+ "license": "Apache-2.0 OR MIT",
  "approach": "Rust's own build tool, with incremental compilation and its target directory.",
  "version": ["cargo", "--version"],
- "build": ["cargo", "build", "--locked"]
+ "build": ["cargo", "build", "--locked"],
+ "gc_policy": "Never collects target directories: each worktree keeps its own until it is deleted. Since 1.88 Cargo cleans its global download cache automatically, not build output.",
+ "remote_protocols": [],
+ "prefetch": "no",
+ "prefetch_notes": "No remote cache.",
+ "gc_mode": "none"
 }

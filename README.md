@@ -1,8 +1,8 @@
 # Rust Build Bench
 
 Source for [rustbuildbench.com](https://rustbuildbench.com), an open, reproducible
-benchmark of Rust build tools. Run by [Tuist](https://tuist.dev), which builds two of
-the tools it measures (Struo and Tuist's Cargo cache).
+benchmark of Rust build tools. Run by [Tuist](https://tuist.dev), which builds one of
+the tools it measures, Struo.
 
 | Directory | What it holds |
 | --- | --- |

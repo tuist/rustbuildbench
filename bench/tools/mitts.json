@@ -1,8 +1,18 @@
 {
- "id": "mitts", "name": "Mitts", "category": "Cargo replacement", "repo": "alex09x/mitts", "license": "Apache-2.0", 
+ "id": "mitts",
+ "name": "Mitts",
+ "category": "Cargo replacement",
+ "repo": "alex09x/mitts",
+ "license": "Apache-2.0",
  "approach": "Plans the build itself and calls rustc directly; machine-wide local store.",
  "draft": true,
  "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
  "version": ["mitts", "--version"],
- "build": ["mitts", "build", "--locked"]
+ "build": ["mitts", "build", "--locked"],
+ "gc_policy": "`mitts gc` prunes the shared store within quotas; workspace crates stay in each target directory.",
+ "gc": [["mitts", "gc"]],
+ "remote_protocols": ["GitHub Actions cache (CI action)"],
+ "prefetch": "unconfirmed",
+ "prefetch_notes": "Restores the store through its CI action before the build; to be confirmed by the maintainer.",
+ "gc_mode": "command"
 }

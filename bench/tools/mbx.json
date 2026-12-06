@@ -1,8 +1,18 @@
 {
- "id": "mbx", "name": "mbx", "category": "Cargo wrapper", "repo": "jdx/mr-boxington", "license": "MIT", 
+ "id": "mbx",
+ "name": "mbx",
+ "category": "Cargo wrapper",
+ "repo": "jdx/mr-boxington",
+ "license": "MIT",
  "approach": "Wraps Cargo, manages target directories, shares path-independent outputs.",
  "draft": true,
  "notes": "Draft. The build command and settings must be confirmed by the tool's maintainers in a pull request before results are published.",
  "version": ["mbx", "--version"],
- "build": ["mbx", "build", "--locked"]
+ "build": ["mbx", "build", "--locked"],
+ "gc_policy": "Automatic: the store has a disk budget, and managed target directories are collected when their checkout disappears, goes unused, or exceeds its budget.",
+ "gc": [["mbx", "gc"]],
+ "remote_protocols": ["GitHub Actions cache (whole target directory)"],
+ "prefetch": "unconfirmed",
+ "prefetch_notes": "Restores a pruned target directory in bulk before the build; to be confirmed by the maintainer.",
+ "gc_mode": "automatic"
 }

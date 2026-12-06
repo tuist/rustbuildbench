@@ -38,8 +38,11 @@ AA = "cargo~aa"  # A second Cargo entry, the noise control.
 
 # Remote cache: MinIO on loopback, reached only through a shaping proxy that
 # simulates the network between the build machine and the cache.
-MINIO_PORT, PROXY_PORT = 9100, 9000
-S3 = {"s3_endpoint": f"http://127.0.0.1:{PROXY_PORT}", "bucket": "rbb", "s3_key": "rbbaccess",
+# Each backend listens on loopback and is reached only through its own shaping
+# proxy; all proxies share one simulated link. (listen port, backend port)
+PORTS = {"s3": (9000, 9100), "http": (8080, 8180), "reapi": (9092, 9192)}
+S3 = {"s3_endpoint": "http://127.0.0.1:9000", "http_endpoint": "http://127.0.0.1:8080",
+      "reapi_endpoint": "grpc://127.0.0.1:9092", "bucket": "rbb", "s3_key": "rbbaccess",
       "s3_secret": "rbbsecret123", "s3_region": "us-east-1"}
 
 
@@ -150,14 +153,16 @@ def drop_caches():
 
 class Link:
     """One simulated network link: a fixed one-way delay and a bandwidth cap shared by
-    every connection in each direction, like a real uplink. Packet loss is not simulated."""
+    every connection in each direction, like a real uplink. Packet loss is not simulated.
+    Counts bytes, connections, the most connections open at once, and HTTP/1.1 requests
+    (gRPC multiplexes requests inside HTTP/2, so they are not counted)."""
 
     def __init__(self, net):
         self.delay = net["rtt_ms"] / 2000
         self.bytes_per_s = net["bandwidth_mbps"] * 1e6 / 8
         self.free_at = {"up": 0.0, "down": 0.0}
         self.lock = threading.Lock()
-        self.bytes = 0
+        self.bytes = self.connections = self.open = self.peak_open = self.requests = 0
 
     def send(self, direction, size):
         """Reserve wire time for size bytes; return when the last byte has left."""
@@ -168,14 +173,25 @@ class Link:
             done = self.free_at[direction]
         time.sleep(max(0.0, done - time.monotonic()))
 
+    def opened(self, delta):
+        with self.lock:
+            self.open += delta
+            if delta > 0:
+                self.connections += 1
+                self.peak_open = max(self.peak_open, self.open)
+
+    def counters(self):
+        with self.lock:
+            return {"bytes": self.bytes, "connections": self.connections, "requests": self.requests}
+
 
 class ShapingProxy:
-    """TCP proxy from PROXY_PORT to MinIO. Data is released `delay` after it was read and
+    """TCP proxy from one port to a backend. Data is released `delay` after it was read and
     paced by the link's bandwidth, so pipelined transfers behave like a long fat pipe."""
 
-    def __init__(self):
-        self.link = None
-        self.server = socket.create_server(("127.0.0.1", PROXY_PORT))
+    def __init__(self, owner, listen, target):
+        self.owner, self.target = owner, target
+        self.server = socket.create_server(("127.0.0.1", listen))
         threading.Thread(target=self.accept, daemon=True).start()
 
     def accept(self):
@@ -185,26 +201,34 @@ class ShapingProxy:
             except OSError:
                 return
             try:
-                upstream = socket.create_connection(("127.0.0.1", MINIO_PORT))
+                upstream = socket.create_connection(("127.0.0.1", self.target))
             except OSError:
                 client.close()
                 continue
+            link = self.owner.link
+            link.opened(1)
+            done = threading.Barrier(2, action=lambda: link.opened(-1))
             for src, dst, direction in ((client, upstream, "up"), (upstream, client, "down")):
                 q = queue.Queue()
-                threading.Thread(target=self.read, args=(src, q), daemon=True).start()
-                threading.Thread(target=self.write, args=(dst, q, direction), daemon=True).start()
+                threading.Thread(target=self.read, args=(src, q, link, direction), daemon=True).start()
+                threading.Thread(target=self.write, args=(dst, q, link, direction, done), daemon=True).start()
 
-    def read(self, src, q):
+    def read(self, src, q, link, direction):
         while True:
             try:
                 data = src.recv(65536)
             except OSError:
                 data = b""
-            q.put((time.monotonic() + self.link.delay, data))
+            if direction == "up" and data:
+                n = data.count(b" HTTP/1.1\r\n")
+                if n:
+                    with link.lock:
+                        link.requests += n
+            q.put((time.monotonic() + link.delay, data))
             if not data:
                 return
 
-    def write(self, dst, q, direction):
+    def write(self, dst, q, link, direction, done):
         while True:
             due, data = q.get()
             time.sleep(max(0.0, due - time.monotonic()))
@@ -213,8 +237,12 @@ class ShapingProxy:
                     dst.shutdown(socket.SHUT_WR)
                 except OSError:
                     pass
+                try:
+                    done.wait(timeout=3600)
+                except threading.BrokenBarrierError:
+                    pass
                 return
-            self.link.send(direction, len(data))
+            link.send(direction, len(data))
             try:
                 dst.sendall(data)
             except OSError:
@@ -225,49 +253,64 @@ class ShapingProxy:
 
 
 class RemoteCache:
-    """An S3-compatible cache (MinIO) behind a simulated network link. No root needed."""
+    """Remote caches behind one simulated network link: MinIO for S3, and bazel-remote
+    for Bazel-style REAPI (gRPC) and plain HTTP caches. No root needed."""
 
     def __init__(self, work):
-        self.data = work / "minio-data"
-        self.proc = None
-        self.proxy = ShapingProxy()
+        self.work = work
+        self.procs = []
+        self.link = None
+        self.proxies = [ShapingProxy(self, listen, target) for listen, target in PORTS.values()]
 
     def shape(self, net):
-        self.proxy.link = Link(net)
+        self.link = Link(net)
 
     def reset(self):
-        """Fresh, empty bucket: restart MinIO on a new data directory."""
+        """Fresh, empty backends on new data directories."""
         self.stop()
-        shutil.rmtree(self.data, ignore_errors=True)
-        self.data.mkdir(parents=True)
-        minio = shutil.which("minio")
-        if not minio:
-            raise RuntimeError("minio is not on PATH (see bench/README.md)")
+        for name in ("minio-data", "bazel-remote-data"):
+            shutil.rmtree(self.work / name, ignore_errors=True)
+            (self.work / name).mkdir(parents=True)
+        minio, bazel_remote = shutil.which("minio"), shutil.which("bazel-remote")
+        if not minio or not bazel_remote:
+            raise RuntimeError("minio and bazel-remote must be on PATH (see bench/README.md)")
         env = dict(os.environ, MINIO_ROOT_USER=S3["s3_key"], MINIO_ROOT_PASSWORD=S3["s3_secret"])
-        self.proc = subprocess.Popen([minio, "server", str(self.data), "--address", f"127.0.0.1:{MINIO_PORT}",
-                                      "--console-address", "127.0.0.1:0", "--quiet"], env=env,
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        direct = f"http://127.0.0.1:{MINIO_PORT}"
-        for _ in range(100):
+        quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        self.procs.append(subprocess.Popen([minio, "server", str(self.work / "minio-data"), "--address",
+                                            f"127.0.0.1:{PORTS['s3'][1]}", "--console-address", "127.0.0.1:0",
+                                            "--quiet"], env=env, **quiet))
+        self.procs.append(subprocess.Popen([bazel_remote, "--dir", str(self.work / "bazel-remote-data"),
+                                            "--max_size", "100", "--http_address", f"127.0.0.1:{PORTS['http'][1]}",
+                                            "--grpc_address", f"127.0.0.1:{PORTS['reapi'][1]}"], **quiet))
+        for url in (f"http://127.0.0.1:{PORTS['s3'][1]}/minio/health/ready", f"http://127.0.0.1:{PORTS['http'][1]}/status"):
+            for _ in range(100):
+                try:
+                    urllib.request.urlopen(url, timeout=2)
+                    break
+                except OSError:
+                    time.sleep(0.3)
+        for attempt in range(50):  # MinIO answers 503 for a moment after it reports ready
             try:
-                urllib.request.urlopen(f"{direct}/minio/health/ready", timeout=2)
+                s3_request("PUT", f"/{S3['bucket']}", f"http://127.0.0.1:{PORTS['s3'][1]}")
                 break
             except OSError:
+                if attempt == 49:
+                    raise
                 time.sleep(0.3)
-        s3_request("PUT", f"/{S3['bucket']}", direct)
 
     def stop(self):
-        if self.proc:
-            self.proc.terminate()
-            self.proc.wait()
-            self.proc = None
+        for proc in self.procs:
+            proc.terminate()
+            proc.wait()
+        self.procs = []
 
-    def bytes(self):
-        return self.proxy.link.bytes
+    def counters(self):
+        return self.link.counters()
 
     def down(self):
         self.stop()
-        self.proxy.close()
+        for proxy in self.proxies:
+            proxy.close()
 
 
 def s3_request(method, path, endpoint):
@@ -320,8 +363,15 @@ class Bench:
         sh(["git", "-C", str(path), "clean", "-fdq" if keep_target else "-fdxq"])
         return path
 
+    def churn_commits(self, project):
+        """The last churn_commits first-parent commits up to commit, oldest first."""
+        out = subprocess.run(["git", "-C", str(self.mirror(project)), "rev-list", "--first-parent",
+                              f"-n{project.get('churn_commits', 5)}", project["commit"]],
+                             capture_output=True, text=True, check=True).stdout
+        return out.split()[::-1]
+
     def fetch_deps(self, project):
-        for commit in (project["parent"], project["commit"]):
+        for commit in {project["parent"], project["commit"], *self.churn_commits(project)}:
             tree = self.checkout(project, {"key": "_fetch"}, "src", commit)
             env = dict(os.environ, CARGO_HOME=str(self.cargo_home))
             sh(["cargo", "fetch", "--locked"], cwd=tree, env=env, quiet=False)
@@ -387,6 +437,8 @@ class Bench:
             sh(["git", "-C", str(main), "worktree", "remove", "--force", str(tree)], check=False)
             shutil.rmtree(tree, ignore_errors=True)
             sh(["git", "-C", str(main), "worktree", "add", "--quiet", "--detach", str(tree), commit])
+        elif sid == "churn":
+            return self.churn(scenario, project, adapter, run, label)
         elif sid == "fresh-ci":
             if network:
                 self.remote.reset()
@@ -396,17 +448,59 @@ class Bench:
             tree = self.checkout(project, adapter, "ci", commit, keep_target=False)
             self.clear_store(project, adapter, tree)
             if network:
-                bytes_before = self.remote.bytes()
+                bytes_before = self.remote.counters()
+                self.remote.link.peak_open = self.remote.link.open
         load = wait_quiet(self.args.max_load)
         result = self.build(project, adapter, tree, remote=bool(network), measured=label)
         if bytes_before is not None:
-            result["network_bytes"] = self.remote.bytes() - bytes_before
+            after = self.remote.counters()
+            result.update({f"network_{k}": after[k] - bytes_before[k] for k in after})
+            result["network_peak_connections"] = self.remote.link.peak_open
         ctx = self.ctx(project, adapter, tree)
         result["disk_mb"] = disk_mb(tree / "target", ctx["store"])
         if sid == "worktree":
             sh(["git", "-C", str(base / "main"), "worktree", "remove", "--force", str(tree)], check=False)
         return {"tool": key, "scenario": sid, "project": project["id"], "network": network,
                 "run": run, "load": load, **result}
+
+    def churn(self, scenario, project, adapter, run, label):
+        """Build consecutive commits, each in a new worktree, then delete the worktrees.
+
+        Measures the summed build time, the peak disk of all live target directories
+        plus the tool's store, what is left once the worktrees are gone, and what is
+        left after the tool's own collection command (adapter "gc"), if it has one."""
+        main = self.checkout(project, adapter, "main", project["commit"])
+        self.clear_store(project, adapter, main)
+        commits = self.churn_commits(project)
+        ctx = self.ctx(project, adapter, main)
+        trees, totals, peak_disk, load = [], {"wall_s": 0.0, "cpu_s": 0.0, "peak_rss_mb": 0.0}, 0.0, None
+        status = {"exit_code": 0, "timed_out": False}
+        for i, commit in enumerate(commits):
+            tree = self.work / "trees" / project["id"] / adapter["key"] / f"churn-{run}-{i}"
+            sh(["git", "-C", str(main), "worktree", "remove", "--force", str(tree)], check=False)
+            shutil.rmtree(tree, ignore_errors=True)
+            sh(["git", "-C", str(main), "worktree", "add", "--quiet", "--detach", str(tree), commit])
+            trees.append(tree)
+            load = wait_quiet(self.args.max_load) if load is None else load
+            r = self.build(project, adapter, tree, measured=f"{label}-{i}")
+            totals["wall_s"] += r["wall_s"]
+            totals["cpu_s"] += r["cpu_s"]
+            totals["peak_rss_mb"] = max(totals["peak_rss_mb"], r["peak_rss_mb"])
+            if r["exit_code"] != 0 or r["timed_out"]:
+                status = {"exit_code": r["exit_code"], "timed_out": r["timed_out"]}
+                break
+            peak_disk = max(peak_disk, disk_mb(*[t / "target" for t in trees], ctx["store"]))
+        for tree in trees:
+            sh(["git", "-C", str(main), "worktree", "remove", "--force", str(tree)], check=False)
+        sh(["git", "-C", str(main), "worktree", "prune"], check=False)
+        left = disk_mb(ctx["store"])
+        start = time.monotonic()
+        run_hooks(adapter, "gc", ctx, tool_env(adapter, ctx, False), main)
+        gc_s = time.monotonic() - start if adapter.get("gc") else None
+        return {"tool": adapter["key"], "scenario": scenario["id"], "project": project["id"], "network": None,
+                "run": run, "load": load, **status, **{k: round(v, 3) for k, v in totals.items()},
+                "builds": len(trees), "disk_mb": peak_disk, "disk_left_mb": left,
+                "disk_after_gc_mb": disk_mb(ctx["store"]), "gc_s": gc_s and round(gc_s, 2)}
 
     def run(self):
         tools = [load_tool(t) for t in self.args.tools.split(",")]
@@ -528,8 +622,13 @@ def aggregate(args):
                      "cpu_s": round(statistics.median(s["cpu_s"] for s in ok), 2),
                      "peak_rss_mb": round(statistics.median(s["peak_rss_mb"] for s in ok)),
                      "disk_mb": round(statistics.median(s["disk_mb"] for s in ok), 1)}
+            for k in ("disk_left_mb", "disk_after_gc_mb"):
+                if any(k in s for s in ok):
+                    entry[k] = round(statistics.median(s[k] for s in ok), 1)
             if any("network_bytes" in s for s in ok):
                 entry["network_mb"] = round(statistics.median(s.get("network_bytes", 0) for s in ok) / 2**20, 1)
+                for k in ("requests", "connections", "peak_connections"):
+                    entry[f"network_{k}"] = round(statistics.median(s.get(f"network_{k}", 0) for s in ok))
         if tool == AA:
             if entry["status"] == "ok":
                 spread = max(entry["ratio"]["hi"] - 1, 1 - entry["ratio"]["lo"], abs(entry["ratio"]["median"] - 1))
@@ -554,7 +653,8 @@ def aggregate(args):
     for tool in tools:
         a = load_tool(tool)
         tool_meta.append({k: a[k] for k in ("id", "name", "category", "repo", "license", "approach", "baseline",
-                                            "tuist", "experimental", "notes") if k in a}
+                                            "tuist", "experimental", "notes", "gc_policy", "gc_mode", "remote_protocols", "prefetch",
+                                            "prefetch_notes") if k in a}
                          | {"version": versions.get(tool, "unknown"), "remote": bool(a.get("remote"))})
     data = {"sample": False, "benchmark_version": metas[0]["benchmark_version"],
             "run_date": max(m["started"] for m in metas)[:10],

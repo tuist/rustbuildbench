@@ -47,6 +47,11 @@ function verdict(r) {
 }
 const fmtX = (x) => `${x >= 10 ? x.toFixed(0) : x.toFixed(x >= 2 ? 1 : 2)}×`;
 const fmtS = (s) => (s >= 60 ? `${Math.floor(s / 60)} m ${Math.round(s % 60)} s` : s >= 1 ? `${s.toFixed(1)} s` : `${Math.round(s * 1000)} ms`);
+const fmtMB = (mb) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+const diskText = (r) => (r.disk_left_mb != null ? `${fmtMB(r.disk_mb)} peak, ${fmtMB(r.disk_left_mb)} left, ${fmtMB(r.disk_after_gc_mb)} after cleanup` : `${fmtMB(r.disk_mb)}`);
+const netText = (r) => (r.network_mb != null ? `${r.network_mb} MB${r.network_requests ? `, ${r.network_requests} requests` : ""}${r.network_peak_connections ? `, up to ${r.network_peak_connections} connections` : ""}` : "–");
+const PREFETCH = { yes: "Ahead of the build", parallel: "Parallel fetch", no: "No", unconfirmed: "Not confirmed" };
+const GC = { automatic: "Automatic", command: "Command", none: "None" };
 const detail = (r) =>
   r.status === "ok" ? `${fmtS(r.wall_s.median)}; ratio ${r.ratio.median} (95% interval ${r.ratio.lo}–${r.ratio.hi}); ${r.runs} runs` : r.note ?? "";
 
@@ -84,7 +89,7 @@ const ORG = {
   description: "Tuist is build infrastructure for engineering teams and coding agents. It makes builds faster and tests reliable across Xcode, Gradle, Bazel, and more.",
   sameAs: ["https://github.com/tuist", "https://www.linkedin.com/company/tuistio", "https://bsky.app/profile/tuist.dev", "https://fosstodon.org/@tuist"],
 };
-const DISCLOSURE = "Built and run by Tuist (https://tuist.dev). Tuist builds two of the measured tools, Struo and Tuist's Cargo cache, and marks them on every page.";
+const DISCLOSURE = "Built and run by Tuist (https://tuist.dev). Tuist builds one of the measured tools, Struo, and marks it on every page.";
 
 function page({ path, mdPath, title, description, body, graph = [] }) {
   const url = SITE + path;
@@ -143,8 +148,8 @@ ${body}
       <div class="container">
         <p>
           Built and run by <a href="https://tuist.dev">Tuist</a>, build infrastructure for engineering teams and
-          coding agents. Tuist builds two of the tools measured here: <a href="https://struo.run">Struo</a> and
-          Tuist's Cargo cache. The harness, adapters, and raw data are open so anyone can rerun or dispute a result.
+          coding agents. Tuist builds one of the tools measured here, <a href="https://struo.run">Struo</a>. The
+          harness, adapters, and raw data are open so anyone can rerun or dispute a result.
         </p>
         <p class="fineprint">
           <a href="/data.json">data.json</a> · <a href="/report.md">report.md</a> · <a href="/llms.txt">llms.txt</a> ·
@@ -166,7 +171,8 @@ function sampleBanner() {
 function cellHtml(r, withTime = false) {
   if (!r) return `<td class="v-none">–</td>`;
   const v = verdict(r);
-  const time = withTime && r.status === "ok" ? `<span class="time">${fmtS(r.wall_s.median)}</span>` : "";
+  const sub = [withTime && r.status === "ok" ? fmtS(r.wall_s.median) : "", r.disk_left_mb != null ? `${fmtMB(r.disk_after_gc_mb)} left` : ""].filter(Boolean).join(" · ");
+  const time = sub ? `<span class="time">${sub}</span>` : "";
   return `<td class="v-${v.kind}" title="${esc(detail(r))}">${esc(v.text)}${time}</td>`;
 }
 
@@ -208,9 +214,19 @@ function resultsSection() {
             measured against itself; otherwise it is too close to call. ${runLine()}
           </p>
 ${blocks}
+          <h3 id="capabilities">What each tool supports</h3>
+          ${capabilitiesHtml()}
           <p class="more">More scenarios: ${others}. Raw numbers: <a href="/data.json">data.json</a>, <a href="/report.md">report.md</a>.</p>
         </div>
       </section>`;
+}
+
+function capabilitiesHtml() {
+  const rows = Object.values(tools)
+    .sort((a, b) => toolOrder(a.id, b.id))
+    .map((t) => `<tr class="${t.tuist ? "tuist" : ""}"><th scope="row"><a href="/tools/${t.id}/">${esc(toolLabel(t.id))}</a></th><td>${esc((t.remote_protocols ?? []).join(", ") || "None")}</td><td>${esc(PREFETCH[t.prefetch] ?? "–")}</td><td>${esc(GC[t.gc_mode] ?? "–")}</td></tr>`)
+    .join("\n");
+  return `<div class="table-wrap"><table class="results capabilities"><thead><tr><th scope="col">Tool</th><th scope="col">Remote cache</th><th scope="col">Prefetch</th><th scope="col">Cleanup</th></tr></thead><tbody>\n${rows}\n</tbody></table></div>`;
 }
 
 function toolList() {
@@ -226,8 +242,9 @@ const FAQ = [
   ["What Cargo alternatives and Rust build accelerators exist?", "As of December 2026 we count about 60: compiler caches and Cargo wrappers such as sccache, kache, mbx, Artificer, zccache, Mitts, Forge, Blaze, and Struo; compiler levers such as the Cranelift backend and the parallel frontend; linkers such as rust-lld, mold, and wild; build systems such as Bazel rules_rust and Buck2; and CI caches such as Swatinem/rust-cache. About 26 are maintained and in scope."],
   ["Why are published Rust build benchmarks hard to compare?", "Most tools benchmark themselves. They often compare a cache hit with an uncached Cargo build, leave out cache fill and restore costs, change the compiler backend or profile, or measure a few runs on a busy machine."],
   ["How does Rust Build Bench measure tools fairly?", "Every tool runs the same scenarios on pinned open-source projects, on dedicated machines, with the same compiler settings, at least ten interleaved runs, a Cargo-against-Cargo noise control, and correctness checks. Raw data and failures are published."],
-  ["How are remote caches measured?", "Every remote-capable tool uses the same S3-compatible store, reached through a simulated network link with a fixed round-trip time and bandwidth: same rack, cross-region, and office broadband. The cache is warmed at the parent commit, then an empty machine builds the next commit. Bytes transferred are reported."],
-  ["Who runs Rust Build Bench?", "Tuist runs it. Tuist builds two of the measured tools, Struo and Tuist's Cargo cache, and discloses this on every page. The harness, tool adapters, and raw data are open so anyone can rerun or dispute a result."],
+  ["How are remote caches measured?", "Remote-capable tools share one backend per protocol: MinIO for S3, and bazel-remote for Bazel-style REAPI and HTTP caches. Each is reached through a proxy in the harness that adds a fixed round trip and caps bandwidth: same rack, cross-region, intercontinental, and office broadband. The cache is warmed at the parent commit, then an empty machine builds the next commit. Bytes, requests, and the most connections open at once are reported, which shows whether a tool fetches in parallel or prefetches."],
+  ["Do these tools clean up after themselves?", "The many-worktrees scenario builds five commits in five worktrees, deletes the worktrees, and measures the disk the tool leaves behind, then again after its own cleanup command. Cargo never collects target directories; most shared stores evict by size or age."],
+  ["Who runs Rust Build Bench?", "Tuist runs it. Tuist builds one of the measured tools, Struo, and discloses this on every page. The harness, tool adapters, and raw data are open so anyone can rerun or dispute a result."],
 ];
 
 function indexPage() {
@@ -250,8 +267,8 @@ ${resultsSection()}
         <div class="container">
           <h2>What we measure<span class="highlight"></span></h2>
           <div class="columns three">
-            <div><h3>Scenarios</h3><p>Cold builds, no-op rebuilds, leaf and hub edits, the next real commit, a second worktree, and a fresh CI machine with a warm remote cache over a simulated network. Every tool runs every scenario.</p></div>
-            <div><h3>Metrics</h3><p>Wall time, CPU time, peak memory, disk, and bytes moved to and from the remote cache. Cache fill, save, and restore count toward the time.</p></div>
+            <div><h3>Scenarios</h3><p>Cold builds, no-op rebuilds, leaf and hub edits, the next real commit, a second worktree, many short-lived worktrees, and a fresh CI machine with a warm remote cache over a simulated network. Every tool runs every scenario.</p></div>
+            <div><h3>Metrics</h3><p>Wall time, CPU time, peak memory, disk, the disk left behind after cleanup, and bytes and requests to the remote cache. Cache fill, save, and restore count toward the time.</p></div>
             <div><h3>Correctness</h3><p>Tests pass, edited code really runs, and any fallback to Cargo is counted as Cargo's time. Failed runs stay in the data.</p></div>
           </div>
         </div>
@@ -279,7 +296,7 @@ ${resultsSection()}
             <li>Same compiler, profile, debug info, linker, and incremental settings, or a separately labelled row.</li>
             <li>Dedicated, quiet machines. At least ten interleaved runs, with a Cargo-against-Cargo control for noise.</li>
             <li>A tool is called faster only when its lead exceeds the noise. Otherwise: too close to call.</li>
-            <li>Remote caches share one store behind the same simulated network, for every tool.</li>
+            <li>Remote caches share one backend per protocol behind the same simulated network, for every tool.</li>
             <li>Latest releases, with settings reviewed by each tool's maintainers.</li>
             <li>Real projects pinned by commit, chosen in public before any results.</li>
             <li>No overall score. Raw data, failures, and changes are published.</li>
@@ -330,7 +347,7 @@ function metricsTable(rows, firstCol) {
     .map((r) => {
       const v = verdict(r);
       const ok = r.status === "ok";
-      return `<tr class="${tools[r.tool]?.tuist ? "tuist" : ""}"><th scope="row">${firstCol.cell(r)}</th><td>${esc(data.projects.find((p) => p.id === r.project)?.name)}</td><td>${ok ? `${fmtS(r.wall_s.median)} <span class="range">${fmtS(r.wall_s.lo)}–${fmtS(r.wall_s.hi)}</span>` : "–"}</td><td class="v-${v.kind}" title="${esc(detail(r))}">${esc(v.text)}</td><td>${ok ? fmtS(r.cpu_s) : "–"}</td><td>${ok ? `${r.peak_rss_mb} MB` : "–"}</td><td>${ok ? `${r.disk_mb} MB` : "–"}</td><td>${ok && r.network_mb != null ? `${r.network_mb} MB` : "–"}</td><td>${r.runs ?? "–"}</td></tr>`;
+      return `<tr class="${tools[r.tool]?.tuist ? "tuist" : ""}"><th scope="row">${firstCol.cell(r)}</th><td>${esc(data.projects.find((p) => p.id === r.project)?.name)}</td><td>${ok ? `${fmtS(r.wall_s.median)} <span class="range">${fmtS(r.wall_s.lo)}–${fmtS(r.wall_s.hi)}</span>` : "–"}</td><td class="v-${v.kind}" title="${esc(detail(r))}">${esc(v.text)}</td><td>${ok ? fmtS(r.cpu_s) : "–"}</td><td>${ok ? `${r.peak_rss_mb} MB` : "–"}</td><td>${ok ? diskText(r) : "–"}</td><td>${ok ? netText(r) : "–"}</td><td>${r.runs ?? "–"}</td></tr>`;
     })
     .join("\n");
   return `<div class="table-wrap"><table class="results metrics"><thead>${head}</thead><tbody>\n${body}\n</tbody></table></div>`;
@@ -353,7 +370,9 @@ function toolPage(t) {
             <dt>Version measured</dt><dd>${esc(t.version)}</dd>
             <dt>License</dt><dd>${esc(t.license)}</dd>
             <dt>Source</dt><dd><a href="https://github.com/${esc(t.repo)}">github.com/${esc(t.repo)}</a></dd>
-            <dt>Remote cache</dt><dd>${t.remote ? "Yes, measured over each simulated network" : "No"}</dd>
+            <dt>Remote cache</dt><dd>${esc((t.remote_protocols ?? []).join(", ") || "None")}${t.remote ? "; measured over each simulated network" : ""}</dd>
+            <dt>Prefetch</dt><dd>${esc(PREFETCH[t.prefetch] ?? "–")}${t.prefetch_notes ? `. ${esc(t.prefetch_notes)}` : ""}</dd>
+            <dt>Cleanup</dt><dd>${esc(t.gc_policy ?? "–")}</dd>
             <dt>Adapter</dt><dd><a href="https://github.com/tuist/rustbuildbench/blob/main/bench/tools/${esc(t.id)}.json">bench/tools/${esc(t.id)}.json</a></dd>
           </dl>
           ${t.notes ? `<p>${esc(t.notes)}</p>` : ""}
@@ -381,7 +400,7 @@ function scenarioPage(s) {
   const rows = rowsFor((r) => r.scenario === s.id).sort((a, b) => toolOrder(a.tool, b.tool) || netOrder(a.network) - netOrder(b.network) || a.project.localeCompare(b.project));
   const remote = s.remote
     ? `<h2>Simulated network<span class="highlight"></span></h2>
-          <p class="lede">The remote cache is one S3-compatible store for every tool, reached through a proxy that adds a fixed delay and caps bandwidth in each direction. Cargo has no remote cache, so its baseline is an uncached build.</p>
+          <p class="lede">Each protocol has one backend for every tool (MinIO for S3, bazel-remote for REAPI and HTTP), reached through a proxy that adds a fixed delay and caps bandwidth in each direction. Same rack against intercontinental changes only latency; cross-region against office broadband changes mostly bandwidth. A tool that fetches one entry at a time slows down most as latency grows; one that fetches in parallel or prefetches opens more connections and holds up better. Cargo has no remote cache, so its baseline is an uncached build.</p>
           ${networkTable()}`
     : "";
   const body = `      <section class="hero container narrow">
@@ -422,7 +441,7 @@ const mdGrid = (sid) => mdTable(["Tool", ...data.projects.map((p) => p.name)], g
 const mdMetrics = (rows, first) =>
   mdTable([first[0], "Project", "Wall median (min–max)", "vs Cargo (ratio, 95% interval)", "CPU", "Peak memory", "Disk", "Network", "Runs"], rows.map((r) => {
     const ok = r.status === "ok";
-    return [first[1](r), r.project, ok ? `${r.wall_s.median} s (${r.wall_s.lo}–${r.wall_s.hi})` : "–", mdCell(r), ok ? `${r.cpu_s} s` : "–", ok ? `${r.peak_rss_mb} MB` : "–", ok ? `${r.disk_mb} MB` : "–", ok && r.network_mb != null ? `${r.network_mb} MB` : "–", r.runs ?? "–"];
+    return [first[1](r), r.project, ok ? `${r.wall_s.median} s (${r.wall_s.lo}–${r.wall_s.hi})` : "–", mdCell(r), ok ? `${r.cpu_s} s` : "–", ok ? `${r.peak_rss_mb} MB` : "–", ok ? diskText(r) : "–", ok ? netText(r) : "–", r.runs ?? "–"];
   }));
 
 function mdHeader(title, url) {
@@ -439,23 +458,24 @@ function indexMd() {
   if (data) {
     parts.push("## Results", "");
     for (const s of data.scenarios.filter((s) => s.headline)) parts.push(`### ${s.name}`, "", `${s.summary} Compared with: ${s.baseline}. Noise: ±${Math.round((noise[s.id] ?? 0) * 100)}%. Details: ${SITE}/scenarios/${s.id}.md`, "", mdGrid(s.id), "");
+    parts.push("## What each tool supports", "", mdTable(["Tool", "Remote cache", "Prefetch", "Cleanup"], Object.values(tools).sort((a, b) => toolOrder(a.id, b.id)).map((t) => [toolLabel(t.id), (t.remote_protocols ?? []).join(", ") || "None", PREFETCH[t.prefetch] ?? "–", GC[t.gc_mode] ?? "–"])), "");
     parts.push("## Tools measured", "", ...Object.values(tools).sort((a, b) => toolOrder(a.id, b.id)).map((t) => `- [${toolLabel(t.id)}](${SITE}/tools/${t.id}.md): ${t.category}, ${t.version}, ${t.license}. ${t.approach}`), "");
   } else {
     parts.push("Results are not published yet.", "");
   }
-  parts.push("## Rules", "", "1. Every tool is compared with Cargo's best native reuse, not only with an uncached build.", "2. Same compiler, profile, debug info, linker, and incremental settings, or a separately labelled row.", "3. Dedicated, quiet machines; at least ten interleaved runs; a Cargo-against-Cargo noise control.", "4. A tool is called faster only when its lead exceeds the noise. Otherwise: too close to call.", "5. Remote caches share one store behind the same simulated network, for every tool.", "6. Latest releases, with settings reviewed by each tool's maintainers.", "7. Real projects pinned by commit, chosen in public before any results.", "8. No overall score. Raw data, failures, and changes are published.", "");
+  parts.push("## Rules", "", "1. Every tool is compared with Cargo's best native reuse, not only with an uncached build.", "2. Same compiler, profile, debug info, linker, and incremental settings, or a separately labelled row.", "3. Dedicated, quiet machines; at least ten interleaved runs; a Cargo-against-Cargo noise control.", "4. A tool is called faster only when its lead exceeds the noise. Otherwise: too close to call.", "5. Remote caches share one backend per protocol behind the same simulated network, for every tool.", "6. Latest releases, with settings reviewed by each tool's maintainers.", "7. Real projects pinned by commit, chosen in public before any results.", "8. No overall score. Raw data, failures, and changes are published.", "");
   parts.push("## Questions", "", ...FAQ.flatMap(([q, a]) => [`### ${q}`, "", a, ""]));
   return parts.join("\n");
 }
 
 function toolMd(t) {
   const rows = rowsFor((r) => r.tool === t.id);
-  return [mdHeader(`${t.name}: Rust Build Bench results`, `/tools/${t.id}/`), `- Category: ${t.category}`, `- Version measured: ${t.version}`, `- License: ${t.license}`, `- Source: https://github.com/${t.repo}`, `- Approach: ${t.approach}`, t.tuist ? "- Built by Tuist, which runs this benchmark." : "", t.notes ? `- Notes: ${t.notes}` : "", "", "## Every scenario", "", mdMetrics(rows, ["Scenario", (r) => `${scenarios[r.scenario]?.name}${r.network ? `, ${netLabel(r.network)}` : ""}`]), ""].filter((l) => l !== null).join("\n");
+  return [mdHeader(`${t.name}: Rust Build Bench results`, `/tools/${t.id}/`), `- Category: ${t.category}`, `- Version measured: ${t.version}`, `- License: ${t.license}`, `- Source: https://github.com/${t.repo}`, `- Approach: ${t.approach}`, `- Remote cache: ${(t.remote_protocols ?? []).join(", ") || "None"}`, `- Prefetch: ${PREFETCH[t.prefetch] ?? "–"}${t.prefetch_notes ? `. ${t.prefetch_notes}` : ""}`, `- Cleanup: ${t.gc_policy ?? "–"}`, t.tuist ? "- Built by Tuist, which runs this benchmark." : "", t.notes ? `- Notes: ${t.notes}` : "", "", "## Every scenario", "", mdMetrics(rows, ["Scenario", (r) => `${scenarios[r.scenario]?.name}${r.network ? `, ${netLabel(r.network)}` : ""}`]), ""].filter((l) => l !== null).join("\n");
 }
 
 function scenarioMd(s) {
   const rows = rowsFor((r) => r.scenario === s.id);
-  const net = s.remote ? ["## Simulated network", "", "One S3-compatible store for every tool, reached through a proxy that adds a fixed delay and caps bandwidth in each direction.", "", mdTable(["Network", "Round trip", "Bandwidth"], data.network_profiles.map((n) => [n.name, `${n.rtt_ms ?? n.latency_ms} ms`, `${n.bandwidth_mbps} Mbit/s`])), ""] : [];
+  const net = s.remote ? ["## Simulated network", "", "One backend per protocol for every tool (MinIO for S3, bazel-remote for REAPI and HTTP), reached through a proxy that adds a fixed delay and caps bandwidth in each direction. Same rack against intercontinental isolates latency; cross-region against office broadband isolates bandwidth.", "", mdTable(["Network", "Round trip", "Bandwidth"], data.network_profiles.map((n) => [n.name, `${n.rtt_ms ?? n.latency_ms} ms`, `${n.bandwidth_mbps} Mbit/s`])), ""] : [];
   return [mdHeader(`${s.name}: Rust build tools compared with Cargo`, `/scenarios/${s.id}/`), s.summary, "", `Compared with: ${s.baseline}. Noise: ±${Math.round((noise[s.id] ?? 0) * 100)}%.`, "", "## Summary", "", mdGrid(s.id), "", ...net, "## All measurements", "", mdMetrics(rows, ["Tool", (r) => `${toolLabel(r.tool)}${r.network ? `, ${netLabel(r.network)}` : ""}`]), ""].join("\n");
 }
 

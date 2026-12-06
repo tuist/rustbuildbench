@@ -1,6 +1,9 @@
 {
- "id": "sccache", "name": "sccache", "category": "Compiler cache",
- "repo": "mozilla/sccache", "license": "Apache-2.0",
+ "id": "sccache",
+ "name": "sccache",
+ "category": "Compiler cache",
+ "repo": "mozilla/sccache",
+ "license": "Apache-2.0",
  "approach": "RUSTC_WRAPPER cache keyed on compiler inputs; local disk or S3-compatible storage.",
  "notes": "SCCACHE_BASEDIRS strips checkout paths from cache keys, as sccache's docs recommend for worktrees. sccache does not cache incremental crates; Cargo's defaults are kept, so workspace crates compile without it.",
  "version": ["sccache", "--version"],
@@ -8,6 +11,10 @@
  "env": {"RUSTC_WRAPPER": "sccache", "SCCACHE_DIR": "{store}", "SCCACHE_BASEDIRS": "{work}/trees"},
  "before_build": [["sccache", "--stop-server"]],
  "after_build": [["sccache", "--stop-server"]],
- "remote": {"env": {"SCCACHE_BUCKET": "{bucket}", "SCCACHE_ENDPOINT": "{s3_endpoint}", "SCCACHE_REGION": "{s3_region}",
-                    "SCCACHE_S3_USE_SSL": "false", "AWS_ACCESS_KEY_ID": "{s3_key}", "AWS_SECRET_ACCESS_KEY": "{s3_secret}"}}
+ "remote": {"env": {"SCCACHE_BUCKET": "{bucket}", "SCCACHE_ENDPOINT": "{s3_endpoint}", "SCCACHE_REGION": "{s3_region}", "SCCACHE_S3_USE_SSL": "false", "AWS_ACCESS_KEY_ID": "{s3_key}", "AWS_SECRET_ACCESS_KEY": "{s3_secret}"}, "protocol": "s3"},
+ "gc_policy": "Evicts least recently used entries automatically once the local cache exceeds SCCACHE_CACHE_SIZE (10 GiB by default).",
+ "remote_protocols": ["S3", "GCS", "Azure", "Redis", "Memcached", "WebDAV", "GitHub Actions"],
+ "prefetch": "no",
+ "prefetch_notes": "Each rustc invocation looks up its own entry when Cargo runs it, so a high round trip is paid per crate.",
+ "gc_mode": "automatic"
 }
