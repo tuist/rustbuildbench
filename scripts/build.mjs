@@ -73,7 +73,9 @@ function grid(scenarioId, filter = () => true) {
   return lines.filter((l, i) => !unsupported(l.tool) || lines.findIndex((x) => x.tool === l.tool) === i).map((l) => (unsupported(l.tool) ? { ...l, network: null } : l));
 }
 const netOrder = (id) => (id ? (data.network_profiles ?? []).findIndex((n) => n.id === id) : -1);
-const toolLabel = (id) => `${tools[id]?.name ?? id}${tools[id]?.tuist ? " (Tuist)" : ""}${tools[id]?.experimental ? " (experimental)" : ""}`;
+const toolLabel = (id) => `${tools[id]?.name ?? id}${tools[id]?.experimental ? " (experimental)" : ""}`;
+// A tool's own site when it has one, otherwise its repository.
+const toolUrl = (t) => t.homepage ?? `https://github.com/${t.repo}`;
 const netLabel = (id) => (id ? networks[id]?.name ?? id : "");
 
 // ------------------------------------------------------------------ html
@@ -359,7 +361,6 @@ function toolPage(t) {
         <div>
           <h1>${esc(t.name)}</h1>
           <p class="tagline">${esc(t.approach)}</p>
-          ${t.tuist ? `<p class="disclosure">Tuist builds this tool and runs this benchmark.</p>` : ""}
           ${t.experimental ? `<p class="disclosure">Experimental: changes how code is generated, so its row is not a like-for-like build-tool comparison.</p>` : ""}
         </div>
       </section>
@@ -369,7 +370,7 @@ function toolPage(t) {
             <dt>Category</dt><dd>${esc(t.category)}</dd>
             <dt>Version measured</dt><dd>${esc(t.version)}</dd>
             <dt>License</dt><dd>${esc(t.license)}</dd>
-            <dt>Source</dt><dd><a href="https://github.com/${esc(t.repo)}">github.com/${esc(t.repo)}</a></dd>
+            <dt>Website</dt><dd><a href="${esc(toolUrl(t))}">${esc(toolUrl(t).replace(/^https:\/\//, ""))}</a></dd>
             <dt>Remote cache</dt><dd>${esc((t.remote_protocols ?? []).join(", ") || "None")}${t.remote ? "; measured over each simulated network" : ""}</dd>
             <dt>Prefetch</dt><dd>${esc(PREFETCH[t.prefetch] ?? "–")}${t.prefetch_notes ? `. ${esc(t.prefetch_notes)}` : ""}</dd>
             <dt>Cleanup</dt><dd>${esc(t.gc_policy ?? "–")}</dd>
@@ -387,7 +388,7 @@ function toolPage(t) {
     title: `${t.name} build benchmark: ${t.category} for Rust | Rust Build Bench`,
     description: `How ${t.name} ${t.version} compares with Cargo across cold builds, edits, worktrees, and CI with a remote cache, measured by Rust Build Bench. ${t.approach}`,
     body,
-    graph: [{ "@type": "SoftwareApplication", name: t.name, applicationCategory: "DeveloperApplication", softwareVersion: t.version, license: t.license, url: `https://github.com/${t.repo}` }],
+    graph: [{ "@type": "SoftwareApplication", name: t.name, applicationCategory: "DeveloperApplication", softwareVersion: t.version, license: t.license, url: toolUrl(t) }],
   });
 }
 
@@ -470,7 +471,7 @@ function indexMd() {
 
 function toolMd(t) {
   const rows = rowsFor((r) => r.tool === t.id);
-  return [mdHeader(`${t.name}: Rust Build Bench results`, `/tools/${t.id}/`), `- Category: ${t.category}`, `- Version measured: ${t.version}`, `- License: ${t.license}`, `- Source: https://github.com/${t.repo}`, `- Approach: ${t.approach}`, `- Remote cache: ${(t.remote_protocols ?? []).join(", ") || "None"}`, `- Prefetch: ${PREFETCH[t.prefetch] ?? "–"}${t.prefetch_notes ? `. ${t.prefetch_notes}` : ""}`, `- Cleanup: ${t.gc_policy ?? "–"}`, t.tuist ? "- Built by Tuist, which runs this benchmark." : "", t.notes ? `- Notes: ${t.notes}` : "", "", "## Every scenario", "", mdMetrics(rows, ["Scenario", (r) => `${scenarios[r.scenario]?.name}${r.network ? `, ${netLabel(r.network)}` : ""}`]), ""].filter((l) => l !== null).join("\n");
+  return [mdHeader(`${t.name}: Rust Build Bench results`, `/tools/${t.id}/`), `- Category: ${t.category}`, `- Version measured: ${t.version}`, `- License: ${t.license}`, `- Website: ${toolUrl(t)}`, `- Approach: ${t.approach}`, `- Remote cache: ${(t.remote_protocols ?? []).join(", ") || "None"}`, `- Prefetch: ${PREFETCH[t.prefetch] ?? "–"}${t.prefetch_notes ? `. ${t.prefetch_notes}` : ""}`, `- Cleanup: ${t.gc_policy ?? "–"}`, t.notes ? `- Notes: ${t.notes}` : "", "", "## Every scenario", "", mdMetrics(rows, ["Scenario", (r) => `${scenarios[r.scenario]?.name}${r.network ? `, ${netLabel(r.network)}` : ""}`]), ""].filter((l) => l !== null).join("\n");
 }
 
 function scenarioMd(s) {

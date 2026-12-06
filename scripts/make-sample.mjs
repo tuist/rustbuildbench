@@ -15,7 +15,7 @@ const network_profiles = JSON.parse(readFileSync(new URL("../bench/networks.json
 const scenarios = JSON.parse(readFileSync(new URL("../bench/scenarios.json", import.meta.url), "utf8"));
 const adapterIds = ["cargo", "sccache", "kache", "mbx", "mitts", "forge", "struo"];
 const sampleVersions = { cargo: "1.100.1", sccache: "0.21.0", kache: "2.5.0", mbx: "2.0.0", mitts: "0.5.12", forge: "0.1.3", struo: "2.62.15" };
-const keys = ["id", "name", "category", "repo", "license", "approach", "baseline", "tuist", "experimental", "notes", "gc_policy", "gc_mode", "remote_protocols", "prefetch", "prefetch_notes"];
+const keys = ["id", "name", "category", "repo", "license", "approach", "baseline", "tuist", "experimental", "notes", "homepage", "gc_policy", "gc_mode", "remote_protocols", "prefetch", "prefetch_notes"];
 const tools = adapterIds.map((id) => {
   const a = JSON.parse(readFileSync(new URL(`../bench/tools/${id}.json`, import.meta.url), "utf8"));
   return { ...Object.fromEntries(keys.filter((k) => k in a).map((k) => [k, a[k]])), version: sampleVersions[id], remote: Boolean(a.remote) };

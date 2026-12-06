@@ -653,7 +653,7 @@ def aggregate(args):
     for tool in tools:
         a = load_tool(tool)
         tool_meta.append({k: a[k] for k in ("id", "name", "category", "repo", "license", "approach", "baseline",
-                                            "tuist", "experimental", "notes", "gc_policy", "gc_mode", "remote_protocols", "prefetch",
+                                            "tuist", "experimental", "notes", "homepage", "gc_policy", "gc_mode", "remote_protocols", "prefetch",
                                             "prefetch_notes") if k in a}
                          | {"version": versions.get(tool, "unknown"), "remote": bool(a.get("remote"))})
     data = {"sample": False, "benchmark_version": metas[0]["benchmark_version"],
