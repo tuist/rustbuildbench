@@ -1,0 +1,22 @@
+{
+  "$schema": "https://unpkg.com/wrangler@4.171.0/config-schema.json",
+  "name": "rustbuildbench",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Both domains are registered in the Tuist Cloudflare account. The worker
+  // serves rustbuildbench.com and redirects every other hostname to it.
+  "routes": [
+    { "pattern": "rustbuildbench.com", "custom_domain": true },
+    { "pattern": "www.rustbuildbench.com", "custom_domain": true },
+    { "pattern": "rustbuildbench.dev", "custom_domain": true },
+    { "pattern": "www.rustbuildbench.dev", "custom_domain": true }
+  ],
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "observability": { "enabled": true }
+}
