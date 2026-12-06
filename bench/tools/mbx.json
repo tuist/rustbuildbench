@@ -13,6 +13,7 @@
  "gc": [["mbx", "gc"]],
  "remote_protocols": ["GitHub Actions cache (whole target directory)"],
  "prefetch": "unconfirmed",
- "prefetch_notes": "Restores a pruned target directory in bulk before the build; to be confirmed by the maintainer.",
- "gc_mode": "automatic"
+ "prefetch_notes": "Restores a pruned target directory from the CI cache; the harness archives target/ the same way. To be confirmed by the maintainer.",
+ "gc_mode": "automatic",
+ "remote": {"protocol": "archive", "paths": ["target"]}
 }

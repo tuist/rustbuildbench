@@ -13,6 +13,7 @@
  "gc": [["mitts", "gc"]],
  "remote_protocols": ["GitHub Actions cache (CI action)"],
  "prefetch": "unconfirmed",
- "prefetch_notes": "Restores the store through its CI action before the build; to be confirmed by the maintainer.",
- "gc_mode": "command"
+ "prefetch_notes": "Its CI action saves and restores the store; the harness archives target/ and the store. To be confirmed by the maintainer.",
+ "gc_mode": "command",
+ "remote": {"protocol": "archive", "paths": ["target", "{store}"]}
 }

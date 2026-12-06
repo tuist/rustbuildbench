@@ -27,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 BENCH = pathlib.Path(__file__).resolve().parent
@@ -35,6 +36,7 @@ SCENARIOS = json.loads((BENCH / "scenarios.json").read_text())
 NETWORKS = json.loads((BENCH / "networks.json").read_text())
 PROJECTS = json.loads((BENCH / "projects.json").read_text())
 AA = "cargo~aa"  # A second Cargo entry, the noise control.
+REFERENCES = ["cargo-shared-target", "cargo-ci-cache"]  # Cargo's own best reuse, always measured
 
 # Remote cache: MinIO on loopback, reached only through a shaping proxy that
 # simulates the network between the build machine and the cache.
@@ -64,45 +66,115 @@ def fill(value, ctx):
     return value.format(**ctx) if isinstance(value, str) else value
 
 
+class Accounting:
+    """One cgroup v2 per tool (Linux, needs sudo once). Everything a tool starts, including
+    daemons that outlive the build, runs in it, so CPU and memory count the daemon's share.
+    Without cgroups (macOS) the harness falls back to the build's own process session."""
+
+    ROOT = pathlib.Path("/sys/fs/cgroup/rbb")
+
+    def __init__(self, enable=True):
+        self.enabled = False
+        if not enable or not pathlib.Path("/sys/fs/cgroup/cgroup.controllers").exists():
+            return
+        r = self.ROOT
+        script = (f"mkdir -p {r}/harness && echo '+cpu +memory' > /sys/fs/cgroup/cgroup.subtree_control"
+                  f" && echo '+cpu +memory' > {r}/cgroup.subtree_control"
+                  f" && chown -R {os.getuid()}:{os.getgid()} {r} && echo {os.getpid()} > {r}/harness/cgroup.procs")
+        self.enabled = sh(["sudo", "-n", "sh", "-c", script], check=False) == 0
+
+    def path(self, key):
+        d = self.ROOT / key
+        d.mkdir(exist_ok=True)
+        return d
+
+    def wrap(self, key, cmd):
+        if not self.enabled:
+            return cmd
+        return ["sh", "-c", 'echo $$ > "$0" && exec "$@"', str(self.path(key) / "cgroup.procs"), *cmd]
+
+    def cpu_s(self, key):
+        stat = dict(l.split() for l in (self.path(key) / "cpu.stat").read_text().splitlines())
+        return int(stat["usage_usec"]) / 1e6
+
+    def anon_bytes(self, key):
+        stat = dict(l.split() for l in (self.path(key) / "memory.stat").read_text().splitlines())
+        return int(stat["anon"])
+
+    def kill(self, key):
+        """Stop every process the tool left running, such as cache daemons."""
+        if not self.enabled:
+            return
+        d = self.path(key)
+        (d / "cgroup.kill").write_text("1")
+        for _ in range(100):
+            if not (d / "cgroup.procs").read_text().strip():
+                return
+            time.sleep(0.05)
+
+
 def tool_env(adapter, ctx, remote):
     env = dict(os.environ)
-    env.update({"CARGO_HOME": ctx["cargo_home"], "CARGO_NET_OFFLINE": "true", "CARGO_TERM_COLOR": "never"})
+    env.update({"CARGO_HOME": ctx["cargo_home"], "CARGO_NET_OFFLINE": "true", "CARGO_TERM_COLOR": "never",
+                # Default cache locations go inside the tool's store, so cold runs clear them
+                # and disk numbers count them. mise keeps its own cache where it was.
+                "XDG_CACHE_HOME": f"{ctx['store']}/xdg-cache",
+                "MISE_CACHE_DIR": os.environ.get("MISE_CACHE_DIR", str(pathlib.Path.home() / ".cache" / "mise"))})
     env.update({k: fill(v, ctx) for k, v in adapter.get("env", {}).items()})
     if remote:
         env.update({k: fill(v, ctx) for k, v in adapter["remote"]["env"].items()})
     return env
 
 
-def run_hooks(adapter, name, ctx, env, cwd):
-    for cmd in adapter.get(name, []):
-        sh([fill(a, ctx) for a in cmd], cwd=cwd, env=env, check=False)
-
-
-def measure(cmd, cwd, env, log_path, limit):
-    """Run cmd; return wall, user+sys CPU of all children, and peak RSS of its session."""
+def measure(cmd, cwd, env, log_path, limit, acct, key):
+    """Run cmd; return wall time, CPU, and peak memory. With cgroups: CPU and anonymous
+    memory of the tool's cgroup, daemons included. Otherwise: user+sys CPU of child
+    processes and summed RSS of the build's session."""
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    cg_before = acct.cpu_s(key) if acct.enabled else None
     start = time.monotonic()
     peak, timed_out = 0, False
     with open(log_path, "w") as log:
         proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        while proc.poll() is None:
-            peak = max(peak, session_rss(proc.pid))
-            if time.monotonic() - start > limit:
-                timed_out = True
-                os.killpg(proc.pid, signal.SIGTERM)
+        done = threading.Event()
+        peaks = [0]
+
+        def sample_memory():  # every 100 ms, in its own thread so it never delays the end time
+            while not done.is_set():
+                peaks[0] = max(peaks[0], acct.anon_bytes(key) if acct.enabled else session_rss(proc.pid))
+                done.wait(0.1)
+
+        sampler = threading.Thread(target=sample_memory, daemon=True)
+        sampler.start()
+        expired = []
+
+        def kill():  # wait(timeout=...) polls in up to 50 ms steps, so a timer enforces the limit
+            expired.append(True)
+            for sig, grace in ((signal.SIGTERM, 10), (signal.SIGKILL, 0)):
                 try:
-                    proc.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                break
-            time.sleep(0.1)
-        proc.wait()
-    wall = time.monotonic() - start
+                    os.killpg(proc.pid, sig)
+                except ProcessLookupError:
+                    return
+                time.sleep(grace)
+
+        watchdog = threading.Timer(limit, kill)
+        watchdog.daemon = True
+        watchdog.start()
+        proc.wait()  # blocking waitpid: returns as soon as the build exits
+        end = time.monotonic()
+        watchdog.cancel()
+        timed_out = bool(expired)
+        done.set()
+        sampler.join()
+        peak = peaks[0]
+    wall = end - start
     after = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime
     # ru_maxrss: kilobytes on Linux, bytes on macOS. It is the largest single
     # process, the only figure available where /proc is missing.
     single = after.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+    if acct.enabled:
+        cpu, single = acct.cpu_s(key) - cg_before, 0
     return {"exit_code": proc.returncode, "timed_out": timed_out, "wall_s": round(wall, 4),
             "cpu_s": round(cpu, 3), "peak_rss_mb": round(max(peak, single) / 2**20, 1)}
 
@@ -126,7 +198,8 @@ def session_rss(sid):
 
 
 def disk_mb(*paths):
-    """Allocated blocks, so reflinked and hard-linked files are not counted twice within a path."""
+    """Allocated blocks. Hard links count once; du cannot see reflinked (cloned) extents,
+    so tools that clone files are over-counted, never under-counted."""
     existing = [str(p) for p in paths if pathlib.Path(p).exists()]
     if not existing:
         return 0
@@ -307,17 +380,30 @@ class RemoteCache:
     def counters(self):
         return self.link.counters()
 
+    def wait_idle(self, quiet=1.0, limit=600):
+        """Wait until no bytes cross the link for `quiet` seconds, so uploads a tool
+        finishes in the background after its command returns are counted. Returns the
+        time spent before the link went quiet."""
+        start = last_change = time.monotonic()
+        seen = self.link.counters()["bytes"]
+        while time.monotonic() - last_change < quiet and time.monotonic() - start < limit:
+            time.sleep(0.1)
+            now = self.link.counters()["bytes"]
+            if now != seen:
+                seen, last_change = now, time.monotonic()
+        return max(0.0, last_change - start)
+
     def down(self):
         self.stop()
         for proxy in self.proxies:
             proxy.close()
 
 
-def s3_request(method, path, endpoint):
-    """Minimal AWS Signature V4 request, enough to create a bucket."""
+def s3_request(method, path, endpoint, upload=None, download=None):
+    """Minimal AWS Signature V4 request: create a bucket, or stream a file up or down."""
     now = datetime.datetime.now(datetime.timezone.utc)
     amz_date, day = now.strftime("%Y%m%dT%H%M%SZ"), now.strftime("%Y%m%d")
-    payload = hashlib.sha256(b"").hexdigest()
+    payload = "UNSIGNED-PAYLOAD" if upload or download else hashlib.sha256(b"").hexdigest()
     headers = f"host:{endpoint.split('//')[1]}\nx-amz-content-sha256:{payload}\nx-amz-date:{amz_date}\n"
     signed = "host;x-amz-content-sha256;x-amz-date"
     canonical = f"{method}\n{path}\n\n{headers}\n{signed}\n{payload}"
@@ -327,10 +413,17 @@ def s3_request(method, path, endpoint):
     for part in (day, S3["s3_region"], "s3", "aws4_request"):
         key = hmac.new(key, part.encode(), hashlib.sha256).digest()
     signature = hmac.new(key, to_sign.encode(), hashlib.sha256).hexdigest()
-    request = urllib.request.Request(f"{endpoint}{path}", method=method, headers={
-        "x-amz-date": amz_date, "x-amz-content-sha256": payload,
-        "Authorization": f"AWS4-HMAC-SHA256 Credential={S3['s3_key']}/{scope}, SignedHeaders={signed}, Signature={signature}"})
-    urllib.request.urlopen(request, timeout=10)
+    headers = {"x-amz-date": amz_date, "x-amz-content-sha256": payload,
+               "Authorization": f"AWS4-HMAC-SHA256 Credential={S3['s3_key']}/{scope}, SignedHeaders={signed}, Signature={signature}"}
+    if upload:
+        headers["Content-Length"] = str(os.path.getsize(upload))
+        with open(upload, "rb") as body:
+            urllib.request.urlopen(urllib.request.Request(f"{endpoint}{path}", data=body, method=method, headers=headers), timeout=3600)
+        return
+    with urllib.request.urlopen(urllib.request.Request(f"{endpoint}{path}", method=method, headers=headers), timeout=3600) as resp:
+        if download:
+            with open(download, "wb") as out:
+                shutil.copyfileobj(resp, out, 1 << 20)
 
 
 # ------------------------------------------------------------------- scenarios
@@ -345,6 +438,7 @@ class Bench:
         self.cargo_home = self.work / "cargo-home"
         self.remote = None
         self.counter = 0
+        self.acct = Accounting(not args.no_cgroups)
 
     def mirror(self, project):
         path = self.work / "mirrors" / f"{project['id']}.git"
@@ -382,38 +476,113 @@ class Bench:
         return {**S3, "store": str(store), "tree": str(tree), "work": str(self.work),
                 "cargo_home": str(self.cargo_home), "project": project["id"]}
 
+    def hooks(self, adapter, name, ctx, env, cwd):
+        for cmd in adapter.get(name, []):
+            sh(self.acct.wrap(adapter["key"], [fill(a, ctx) for a in cmd]), cwd=cwd, env=env, check=False)
+
     def build(self, project, adapter, tree, remote=False, measured=None):
         ctx = self.ctx(project, adapter, tree)
-        env = tool_env(adapter, ctx, remote)
-        cmd = [fill(a, ctx) for a in adapter["build"]] + project.get("build_args", [])
-        run_hooks(adapter, "before_build", ctx, env, tree)
+        env = tool_env(adapter, ctx, remote == "native")
+        cmd = self.acct.wrap(adapter["key"], [fill(a, ctx) for a in adapter["build"]] + project.get("build_args", []))
+        self.hooks(adapter, "before_build", ctx, env, tree)
         try:
             if measured is None:
                 sh(cmd, cwd=tree, env=env)
                 return None
             self.counter += 1
             log = self.out / "logs" / f"{self.counter:05d}-{measured}.log"
-            return measure(cmd, tree, env, log, self.args.timeout) | {"log": log.name}
+            return measure(cmd, tree, env, log, self.args.timeout, self.acct, adapter["key"]) | {"log": log.name}
         finally:
-            run_hooks(adapter, "after_build", ctx, env, tree)
+            self.hooks(adapter, "after_build", ctx, env, tree)
+
+    def reset_daemons(self, project, adapter, tree):
+        """Stop the tool's daemons, through its own stop command and then the cgroup, so
+        nothing warm carries over from another sample."""
+        ctx = self.ctx(project, adapter, tree)
+        self.hooks(adapter, "stop", ctx, tool_env(adapter, ctx, False), tree)
+        self.acct.kill(adapter["key"])
 
     def clear_store(self, project, adapter, tree):
         ctx = self.ctx(project, adapter, tree)
         env = tool_env(adapter, ctx, False)
-        run_hooks(adapter, "clear_store", ctx, env, tree)
+        self.hooks(adapter, "clear_store", ctx, env, tree)
         shutil.rmtree(ctx["store"], ignore_errors=True)
         pathlib.Path(ctx["store"]).mkdir(parents=True)
 
-    def edit(self, tree, rel, n):
-        """Append an item that changes the crate's code and carries a run marker."""
+    def edit(self, tree, rel):
+        """Append a #[used] static with a unique marker. It changes the crate, and the
+        marker must appear in the built binary, proving the edit reached the output."""
+        marker = f"rbb-edit-{os.urandom(8).hex()}"
         with open(tree / rel, "a") as f:
-            f.write(f"\n#[allow(dead_code)]\nconst RBB_EDIT_{n}: u32 = {n};\n")
+            f.write(f'\n#[used]\nstatic RBB_EDIT_{marker[9:].upper()}: [u8; {len(marker)}] = *b"{marker}";\n')
+        return marker
+
+    def binary(self, project, adapter, tree):
+        ctx = self.ctx(project, adapter, tree)
+        return pathlib.Path(fill(adapter.get("target_dir", "{tree}/target"), ctx)) / "debug" / project["bin"]
+
+    def check_output(self, project, adapter, tree, marker):
+        """Binary size, and for edits whether the edit's marker is in the binary."""
+        path = self.binary(project, adapter, tree)
+        if not path.exists():
+            return {"bin_missing": True}
+        out = {"bin_mb": round(path.stat().st_size / 2**20, 2)}
+        if marker:
+            out["edit_in_output"] = marker.encode() in path.read_bytes()
+        return out
+
+    # Tools whose remote cache is a CI cache action (save and restore whole directories)
+    # get the same mechanism from the harness: tar, then the S3 store, over the same link.
+    def archive_parts(self, adapter, ctx):
+        paths = [fill(x, ctx) for x in adapter["remote"]["paths"]]
+        return [x for x in paths if not os.path.isabs(x)], [x.lstrip("/") for x in paths if os.path.isabs(x)]
+
+    def archive_key(self, adapter, tree, name):
+        """Keyed on Cargo.lock, like rust-cache: an exact hit is restored and not saved again."""
+        lock = pathlib.Path(tree) / "Cargo.lock"
+        digest = hashlib.sha256(lock.read_bytes() if lock.exists() else b"").hexdigest()[:16]
+        return f"/{S3['bucket']}/{adapter['key']}-{name}-{digest}"
+
+    def archive_save(self, project, adapter, tree):
+        ctx = self.ctx(project, adapter, tree)
+        rel, absolute = self.archive_parts(adapter, ctx)
+        folder = self.work / "archives"
+        folder.mkdir(exist_ok=True)
+        for name, base, items in (("tree", str(tree), rel), ("abs", "/", absolute)):
+            items = [i for i in items if (pathlib.Path(base) / i).exists()]
+            if not items:
+                continue
+            tarball = folder / f"{adapter['key']}-{name}.tar.zst"
+            sh(self.acct.wrap(adapter["key"], ["tar", "--zstd", "-cf", str(tarball), "-C", base, *items]))
+            s3_request("PUT", self.archive_key(adapter, tree, name), S3["s3_endpoint"], upload=tarball)
+            tarball.unlink()
+
+    def archive_restore(self, project, adapter, tree):
+        """Returns whether anything was restored for this exact key."""
+        hit = False
+        folder = self.work / "archives"
+        folder.mkdir(exist_ok=True)
+        for name, base in (("tree", str(tree)), ("abs", "/")):
+            tarball = folder / f"{adapter['key']}-{name}.tar.zst"
+            try:
+                s3_request("GET", self.archive_key(adapter, tree, name), S3["s3_endpoint"], download=tarball)
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    continue
+                raise
+            sh(self.acct.wrap(adapter["key"], ["tar", "--zstd", "-xf", str(tarball), "-C", base]))
+            tarball.unlink()
+            hit = True
+        return hit
 
     def sample(self, scenario, project, adapter, run, network=None):
         sid, key, label = scenario["id"], adapter["key"], f"{scenario['id']}-{project['id']}-{adapter['key']}-{run}"
         base = self.work / "trees" / project["id"] / key
         commit, parent = project["commit"], project["parent"]
-        bytes_before = None
+        bytes_before, marker = None, None
+        mode = adapter.get("remote", {}).get("protocol") == "archive" and "archive" or "native"
+        base.mkdir(parents=True, exist_ok=True)
+        self.reset_daemons(project, adapter, base)
         if sid == "cold":
             tree = self.checkout(project, adapter, "main", commit, keep_target=False)
             self.clear_store(project, adapter, tree)
@@ -425,7 +594,7 @@ class Bench:
         elif sid in ("leaf-edit", "hub-edit"):
             tree = self.checkout(project, adapter, "main", commit)
             self.build(project, adapter, tree)
-            self.edit(tree, project["leaf_file" if sid == "leaf-edit" else "hub_file"], run)
+            marker = self.edit(tree, project["leaf_file" if sid == "leaf-edit" else "hub_file"])
         elif sid == "next-commit":
             tree = self.checkout(project, adapter, "main", parent)
             self.build(project, adapter, tree)
@@ -444,24 +613,44 @@ class Bench:
                 self.remote.reset()
                 warm = self.checkout(project, adapter, "ci-parent", parent, keep_target=False)
                 self.clear_store(project, adapter, warm)
-                self.build(project, adapter, warm, remote=True)
+                self.build(project, adapter, warm, remote=mode)
+                if mode == "archive":
+                    self.archive_save(project, adapter, warm)
+                self.remote.wait_idle()
+                self.reset_daemons(project, adapter, warm)  # a fresh machine runs no daemons
             tree = self.checkout(project, adapter, "ci", commit, keep_target=False)
             self.clear_store(project, adapter, tree)
             if network:
                 bytes_before = self.remote.counters()
                 self.remote.link.peak_open = self.remote.link.open
         load = wait_quiet(self.args.max_load)
-        result = self.build(project, adapter, tree, remote=bool(network), measured=label)
+        phases, exact_hit = {}, False
+        if network and mode == "archive":
+            start = time.monotonic()
+            exact_hit = self.archive_restore(project, adapter, tree)
+            phases["restore_s"] = time.monotonic() - start
+        result = self.build(project, adapter, tree, remote=network and mode, measured=label)
+        if network:
+            start = time.monotonic()
+            if mode == "archive" and result["exit_code"] == 0 and not exact_hit:
+                self.archive_save(project, adapter, tree)
+            # Uploads a tool finishes in the background count until the last byte; the quiet
+            # window used to detect that is not counted.
+            phases["save_s"] = time.monotonic() - start + self.remote.wait_idle()
+            result["wall_s"] = round(result["wall_s"] + sum(phases.values()), 4)
+            result.update({k: round(v, 3) for k, v in phases.items()})
+        if result["exit_code"] == 0:
+            result.update(self.check_output(project, adapter, tree, marker))
         if bytes_before is not None:
             after = self.remote.counters()
             result.update({f"network_{k}": after[k] - bytes_before[k] for k in after})
             result["network_peak_connections"] = self.remote.link.peak_open
         ctx = self.ctx(project, adapter, tree)
-        result["disk_mb"] = disk_mb(tree / "target", ctx["store"])
+        result["disk_mb"] = disk_mb(self.binary(project, adapter, tree).parent.parent, ctx["store"])
         if sid == "worktree":
             sh(["git", "-C", str(base / "main"), "worktree", "remove", "--force", str(tree)], check=False)
         return {"tool": key, "scenario": sid, "project": project["id"], "network": network,
-                "run": run, "load": load, **result}
+                "run": run, "round": f"{network or '-'}:{run}", "load": load, **result}
 
     def churn(self, scenario, project, adapter, run, label):
         """Build consecutive commits, each in a new worktree, then delete the worktrees.
@@ -470,6 +659,7 @@ class Bench:
         plus the tool's store, what is left once the worktrees are gone, and what is
         left after the tool's own collection command (adapter "gc"), if it has one."""
         main = self.checkout(project, adapter, "main", project["commit"])
+        self.reset_daemons(project, adapter, main)
         self.clear_store(project, adapter, main)
         commits = self.churn_commits(project)
         ctx = self.ctx(project, adapter, main)
@@ -489,16 +679,16 @@ class Bench:
             if r["exit_code"] != 0 or r["timed_out"]:
                 status = {"exit_code": r["exit_code"], "timed_out": r["timed_out"]}
                 break
-            peak_disk = max(peak_disk, disk_mb(*[t / "target" for t in trees], ctx["store"]))
+            peak_disk = max(peak_disk, disk_mb(*{self.binary(project, adapter, t).parent.parent for t in trees}, ctx["store"]))
         for tree in trees:
             sh(["git", "-C", str(main), "worktree", "remove", "--force", str(tree)], check=False)
         sh(["git", "-C", str(main), "worktree", "prune"], check=False)
         left = disk_mb(ctx["store"])
         start = time.monotonic()
-        run_hooks(adapter, "gc", ctx, tool_env(adapter, ctx, False), main)
+        self.hooks(adapter, "gc", ctx, tool_env(adapter, ctx, False), main)
         gc_s = time.monotonic() - start if adapter.get("gc") else None
         return {"tool": adapter["key"], "scenario": scenario["id"], "project": project["id"], "network": None,
-                "run": run, "load": load, **status, **{k: round(v, 3) for k, v in totals.items()},
+                "run": run, "round": f"-:{run}", "load": load, **status, **{k: round(v, 3) for k, v in totals.items()},
                 "builds": len(trees), "disk_mb": peak_disk, "disk_left_mb": left,
                 "disk_after_gc_mb": disk_mb(ctx["store"]), "gc_s": gc_s and round(gc_s, 2)}
 
@@ -506,6 +696,8 @@ class Bench:
         tools = [load_tool(t) for t in self.args.tools.split(",")]
         if not any(t["key"] == "cargo" for t in tools):
             tools.insert(0, load_tool("cargo"))
+        if not self.args.no_references:  # Cargo's own best reuse, so no tool is compared only with a cold Cargo
+            tools += [load_tool(r) for r in REFERENCES if not any(t["key"] == r for t in tools)]
         if not self.args.no_aa:
             tools.append(load_tool(AA))
         for t in tools:
@@ -526,8 +718,8 @@ class Bench:
                         if self.remote is None:
                             self.remote = RemoteCache(self.work)
                         remote_tools = [t for t in tools if t.get("remote")]
-                        groups = [(None, [t for t in tools if t.get("baseline")])]
-                        groups += [(n, remote_tools) for n in networks if remote_tools]
+                        # Cargo runs inside every network group, so each round pairs it with the tools.
+                        groups = [(n, [t for t in tools if t.get("baseline")] + remote_tools) for n in networks]
                     for network, group in groups:
                         if network:
                             self.remote.shape(network)
@@ -536,10 +728,14 @@ class Bench:
                             rng.shuffle(order)  # interleaved, in a new order every round
                             for adapter in order:
                                 try:
-                                    row = self.sample(scenario, project, adapter, run, network and network["id"])
+                                    net = None if adapter.get("baseline") else network and network["id"]
+                                    row = self.sample(scenario, project, adapter, run, net)
+                                    row["round"] = f"{network and network['id'] or '-'}:{run}"
                                 except Exception as error:  # a failed sample stays in the data
                                     row = {"tool": adapter["key"], "scenario": scenario["id"], "project": project["id"],
                                            "network": network and network["id"], "run": run, "error": str(error)}
+                                if adapter.get("baseline"):  # Cargo has no remote cache; the link does not apply
+                                    row["network"] = None
                                 samples.write(json.dumps(row) + "\n")
                                 samples.flush()
                                 print(json.dumps(row), flush=True)
@@ -558,8 +754,16 @@ class Bench:
                 versions[t["key"]] = (out.stdout or out.stderr).strip().splitlines()[0]
             except (OSError, IndexError, subprocess.TimeoutExpired):
                 versions[t["key"]] = "unknown"
+        # The compiler each tool really gets, with its own environment (toolchain overrides).
+        rustc = {}
+        for t in tools:
+            ctx = {**S3, "store": str(self.work / "stores" / t["key"]), "tree": "", "work": str(self.work),
+                   "cargo_home": str(self.cargo_home), "project": ""}
+            out = subprocess.run(["rustc", "-V"], capture_output=True, text=True, env=tool_env(t, ctx, False))
+            rustc[t["key"]] = out.stdout.strip() or "unknown"
         meta = {"benchmark_version": VERSION, "started": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                "host": host_info(), "argv": sys.argv[1:], "tools": [t["key"] for t in tools], "versions": versions,
+                "host": host_info(), "argv": sys.argv[1:], "tools": [t["key"] for t in tools], "versions": versions, "rustc": rustc,
+                "accounting": "cgroup" if self.acct.enabled else "session",
                 "projects": [p["id"] for p in projects], "scenarios": [s["id"] for s in scenarios],
                 "networks": [n["id"] for n in networks], "runs": self.args.runs, "seed": self.args.seed}
         (self.out / "meta.json").write_text(json.dumps(meta, indent=2) + "\n")
@@ -584,18 +788,26 @@ def host_info():
 
 # ------------------------------------------------------------------- aggregate
 
-def interval(tool_walls, base_walls, rng, n=2000):
-    """95% bootstrap interval of median(tool) / median(baseline)."""
-    ratios = sorted(statistics.median(rng.choices(tool_walls, k=len(tool_walls))) /
-                    statistics.median(rng.choices(base_walls, k=len(base_walls))) for _ in range(n))
-    return ratios[int(0.025 * n)], ratios[int(0.975 * n) - 1]
+def interval(pairs, rng, n=2000):
+    """95% bootstrap interval of the median per-round ratio. Runs are interleaved, so a
+    tool's run and Cargo's run in the same round shared the machine's state; pairing them
+    removes drift that independent resampling would count as noise."""
+    ratios = [t / b for t, b in pairs]
+    meds = sorted(statistics.median(rng.choices(ratios, k=len(ratios))) for _ in range(n))
+    return meds[int(0.025 * n)], meds[int(0.975 * n) - 1]
 
 
 def aggregate(args):
     rng = random.Random(0)
     raw_dirs = [pathlib.Path(p) for p in args.raw]
     metas = [json.loads((d / "meta.json").read_text()) for d in raw_dirs]
-    rows = [json.loads(l) for d in raw_dirs for l in (d / "samples.jsonl").read_text().splitlines() if l.strip()]
+    rows = []
+    for i, d in enumerate(raw_dirs):  # rounds pair runs within one raw directory only
+        for line in (d / "samples.jsonl").read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                r["round"] = f"{i}/{r.get('round', '-:%s' % r['run'])}"
+                rows.append(r)
     tools = sorted({r["tool"] for r in rows} - {AA}, key=lambda t: (t != "cargo", t))
     cells = {}
     for r in rows:
@@ -606,22 +818,34 @@ def aggregate(args):
     used_networks = {r["network"] for r in rows if r["network"]}
     for (tool, scenario, project, network), samples in sorted(cells.items(), key=lambda kv: [str(x) for x in kv[0]]):
         ok = [s for s in samples if s.get("exit_code") == 0 and not s.get("timed_out")]
-        base = [s["wall_s"] for s in cells.get(("cargo", scenario, project, None), []) if s.get("exit_code") == 0]
+        base_rows = [s for s in cells.get(("cargo", scenario, project, None), []) if s.get("exit_code") == 0]
+        base = [s["wall_s"] for s in base_rows]
+        base_by_round = {s["round"]: s["wall_s"] for s in base_rows}
         failed = len(samples) - len(ok)
         if not ok or not base:
             entry = {"tool": tool, "scenario": scenario, "project": project, "network": network, "status": "failed",
                      "runs": len(samples), "failed_runs": failed}
         else:
             walls = [s["wall_s"] for s in ok]
-            lo, hi = interval(walls, base, rng)
+            pairs = [(s["wall_s"], base_by_round[s["round"]]) for s in ok if s["round"] in base_by_round]
+            pairs = pairs or [(w, statistics.median(base)) for w in walls]
+            lo, hi = interval(pairs, rng)
+            ratio = statistics.median(t / b for t, b in pairs)
             med = statistics.median(walls)
             entry = {"tool": tool, "scenario": scenario, "project": project, "network": network, "status": "ok",
                      "runs": len(ok), "failed_runs": failed,
                      "wall_s": {"median": round(med, 3), "lo": round(min(walls), 3), "hi": round(max(walls), 3)},
-                     "ratio": {"median": round(med / statistics.median(base), 3), "lo": round(lo, 3), "hi": round(hi, 3)},
+                     "ratio": {"median": round(ratio, 3), "lo": round(lo, 3), "hi": round(hi, 3)},
                      "cpu_s": round(statistics.median(s["cpu_s"] for s in ok), 2),
                      "peak_rss_mb": round(statistics.median(s["peak_rss_mb"] for s in ok)),
                      "disk_mb": round(statistics.median(s["disk_mb"] for s in ok), 1)}
+            if any("edit_in_output" in s for s in ok) and not all(s.get("edit_in_output", True) for s in ok):
+                entry["status"] = "incorrect"  # the edit never reached the binary: a stale or wrong output
+                entry["note"] = f"Edit missing from the output in {sum(not s.get('edit_in_output', True) for s in ok)} of {len(ok)} runs"
+            base_bin = [s["bin_mb"] for s in base_rows if "bin_mb" in s]
+            bins = [s["bin_mb"] for s in ok if "bin_mb" in s]
+            if bins and base_bin:
+                entry["output_ratio"] = round(statistics.median(bins) / statistics.median(base_bin), 3)
             for k in ("disk_left_mb", "disk_after_gc_mb"):
                 if any(k in s for s in ok):
                     entry[k] = round(statistics.median(s[k] for s in ok), 1)
@@ -646,18 +870,22 @@ def aggregate(args):
                     for network in sorted(used_networks):
                         results.append({"tool": tool, "scenario": s["id"], "project": project, "network": network,
                                         "status": "unsupported", "note": "No remote cache"})
-    versions = {}
+    versions, rustc = {}, {}
     for m in metas:
         versions.update(m["versions"])
+        rustc.update(m.get("rustc", {}))
     tool_meta = []
     for tool in tools:
         a = load_tool(tool)
-        tool_meta.append({k: a[k] for k in ("id", "name", "category", "repo", "license", "approach", "baseline",
+        tool_meta.append({k: a[k] for k in ("id", "name", "category", "repo", "license", "approach", "baseline", "reference",
                                             "tuist", "experimental", "notes", "homepage", "gc_policy", "gc_mode", "remote_protocols", "prefetch",
                                             "prefetch_notes") if k in a}
-                         | {"version": versions.get(tool, "unknown"), "remote": bool(a.get("remote"))})
+                         | {"version": versions.get(tool, "unknown"), "remote": bool(a.get("remote")),
+                            "rustc": rustc.get(tool, "unknown"),
+                            "different_toolchain": rustc.get(tool) != rustc.get("cargo")})
     data = {"sample": False, "benchmark_version": metas[0]["benchmark_version"],
             "run_date": max(m["started"] for m in metas)[:10],
+            "accounting": metas[0].get("accounting", "session"),
             "hosts": [{"id": m["host"]["machine"], "name": f"{m['host'].get('cpu')} · {m['host']['cpus']} CPUs · {m['host']['os']}"} for m in metas[:1]],
             "projects": [{k: p[k] for k in ("id", "name", "repo", "commit")} for p in PROJECTS if p["id"] in used_projects],
             "scenarios": [s for s in SCENARIOS if s["id"] in used_scenarios],
@@ -686,6 +914,8 @@ def main():
     run.add_argument("--no-aa", action="store_true", help="skip the Cargo-against-Cargo noise control")
     run.add_argument("--allow-draft", action="store_true", help="run adapters not yet reviewed by their maintainers")
     run.add_argument("--seed", type=int, default=1)
+    run.add_argument("--no-references", action="store_true", help="skip Cargo's reference configurations")
+    run.add_argument("--no-cgroups", action="store_true", help="count CPU and memory by process session only")
     agg = sub.add_parser("aggregate", help="turn raw samples into the site's results format")
     agg.add_argument("raw", nargs="+", help="raw output directories")
     agg.add_argument("-o", "--output", required=True)

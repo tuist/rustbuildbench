@@ -1,0 +1,17 @@
+{
+ "id": "cargo-ci-cache",
+ "name": "Cargo, CI cache of target/",
+ "reference": true,
+ "category": "Cargo reference",
+ "repo": "Swatinem/rust-cache",
+ "license": "LGPL-3.0",
+ "approach": "Plain Cargo with target/ saved to and restored from the remote store as one zstd archive, the way Swatinem/rust-cache and other CI cache actions work.",
+ "notes": "The harness performs the save and restore itself, through the same simulated link, and counts both in the build time. Unlike rust-cache it keeps workspace crates in the archive, which favours Cargo slightly.",
+ "version": ["cargo", "--version"],
+ "build": ["cargo", "build", "--locked"],
+ "remote": {"protocol": "archive", "paths": ["target"]},
+ "remote_protocols": ["CI cache archive"],
+ "prefetch": "no",
+ "gc_mode": "none",
+ "gc_policy": "The archive is replaced on each save; nothing accumulates locally."
+}

@@ -37,7 +37,7 @@ const noise = Object.fromEntries((data?.noise ?? []).map((n) => [n.scenario, n.a
 
 // A tool is faster or slower only when its whole 95% interval clears Cargo's own noise.
 function verdict(r) {
-  if (r.status !== "ok") return { kind: r.status, text: r.status === "unsupported" ? "not supported" : "failed" };
+  if (r.status !== "ok") return { kind: r.status === "incorrect" ? "failed" : r.status, text: { unsupported: "not supported", incorrect: "edit missing from output" }[r.status] ?? "failed" };
   if (tools[r.tool]?.baseline) return { kind: "baseline", text: "baseline" };
   const n = noise[r.scenario] ?? 0;
   const { median, lo, hi } = r.ratio;
@@ -52,10 +52,15 @@ const diskText = (r) => (r.disk_left_mb != null ? `${fmtMB(r.disk_mb)} peak, ${f
 const netText = (r) => (r.network_mb != null ? `${r.network_mb} MB${r.network_requests ? `, ${r.network_requests} requests` : ""}${r.network_peak_connections ? `, up to ${r.network_peak_connections} connections` : ""}` : "–");
 const PREFETCH = { yes: "Ahead of the build", parallel: "Parallel fetch", no: "No", unconfirmed: "Not confirmed" };
 const GC = { automatic: "Automatic", command: "Command", none: "None" };
-const detail = (r) =>
+const detail = (r) => [detailCore(r), outputNote(r), r.status === "incorrect" ? r.note : ""].filter(Boolean).join("; ");
+const detailCore = (r) =>
   r.status === "ok" ? `${fmtS(r.wall_s.median)}; ratio ${r.ratio.median} (95% interval ${r.ratio.lo}–${r.ratio.hi}); ${r.runs} runs` : r.note ?? "";
 
-const toolOrder = (a, b) => (tools[a]?.baseline ? -1 : tools[b]?.baseline ? 1 : (tools[a]?.name ?? a).localeCompare(tools[b]?.name ?? b));
+// Cargo first, then Cargo's reference configurations, then every other tool by name.
+const rank = (id) => (tools[id]?.baseline ? 0 : tools[id]?.reference ? 1 : 2);
+const toolOrder = (a, b) => rank(a) - rank(b) || (tools[a]?.name ?? a).localeCompare(tools[b]?.name ?? b);
+// Output that differs from Cargo's by more than 10% means different settings, such as stripped debug info.
+const outputNote = (r) => (r.output_ratio != null && Math.abs(r.output_ratio - 1) > 0.1 ? `binary ${r.output_ratio}× Cargo's size` : "");
 const rowsFor = (filter) => (data?.results ?? []).filter(filter);
 // Rows are tool (and network, for remote scenarios); columns are projects.
 function grid(scenarioId, filter = () => true) {
@@ -73,7 +78,7 @@ function grid(scenarioId, filter = () => true) {
   return lines.filter((l, i) => !unsupported(l.tool) || lines.findIndex((x) => x.tool === l.tool) === i).map((l) => (unsupported(l.tool) ? { ...l, network: null } : l));
 }
 const netOrder = (id) => (id ? (data.network_profiles ?? []).findIndex((n) => n.id === id) : -1);
-const toolLabel = (id) => `${tools[id]?.name ?? id}${tools[id]?.experimental ? " (experimental)" : ""}`;
+const toolLabel = (id) => `${tools[id]?.name ?? id}${tools[id]?.experimental ? " (experimental)" : ""}${tools[id]?.different_toolchain ? ` (${tools[id].rustc})` : ""}`;
 // A tool's own site when it has one, otherwise its repository.
 const toolUrl = (t) => t.homepage ?? `https://github.com/${t.repo}`;
 const netLabel = (id) => (id ? networks[id]?.name ?? id : "");
@@ -173,7 +178,7 @@ function sampleBanner() {
 function cellHtml(r, withTime = false) {
   if (!r) return `<td class="v-none">–</td>`;
   const v = verdict(r);
-  const sub = [withTime && r.status === "ok" ? fmtS(r.wall_s.median) : "", r.disk_left_mb != null ? `${fmtMB(r.disk_after_gc_mb)} left` : ""].filter(Boolean).join(" · ");
+  const sub = [withTime && r.status === "ok" ? fmtS(r.wall_s.median) : "", r.disk_left_mb != null ? `${fmtMB(r.disk_after_gc_mb)} left` : "", outputNote(r)].filter(Boolean).join(" · ");
   const time = sub ? `<span class="time">${sub}</span>` : "";
   return `<td class="v-${v.kind}" title="${esc(detail(r))}">${esc(v.text)}${time}</td>`;
 }
@@ -294,9 +299,11 @@ ${resultsSection()}
         <div class="container">
           <h2>The rules<span class="highlight"></span></h2>
           <ol class="rules">
-            <li>Every tool is compared with Cargo's best native reuse, not only with an uncached build.</li>
+            <li>Every tool is compared with plain Cargo and shown next to Cargo's own best reuse: one shared target directory, and target/ in a CI cache.</li>
             <li>Same compiler, profile, debug info, linker, and incremental settings, or a separately labelled row.</li>
-            <li>Dedicated, quiet machines. At least ten interleaved runs, with a Cargo-against-Cargo control for noise.</li>
+            <li>Dedicated, quiet machines. At least ten interleaved runs, with a Cargo-against-Cargo control for noise. Each run is compared with Cargo's run in the same round.</li>
+            <li>CPU and memory include every process a tool starts, background daemons too. Daemons are stopped between samples; nothing warm carries over.</li>
+            <li>Every edit must reach the built program. An edit missing from the binary marks the result incorrect, however fast it was.</li>
             <li>A tool is called faster only when its lead exceeds the noise. Otherwise: too close to call.</li>
             <li>Remote caches share one backend per protocol behind the same simulated network, for every tool.</li>
             <li>Latest releases, with settings reviewed by each tool's maintainers.</li>
@@ -435,7 +442,8 @@ function scenarioPage(s) {
 const mdCell = (r) => {
   if (!r) return "–";
   const v = verdict(r);
-  return r.status === "ok" && !tools[r.tool]?.baseline ? `${v.text} (${r.ratio.median}, ${r.ratio.lo}–${r.ratio.hi})` : r.status === "ok" ? `baseline, ${fmtS(r.wall_s.median)}` : v.text;
+  const note = outputNote(r) ? `; ${outputNote(r)}` : "";
+  return r.status === "ok" && !tools[r.tool]?.baseline ? `${v.text} (${r.ratio.median}, ${r.ratio.lo}–${r.ratio.hi}${note})` : r.status === "ok" ? `baseline, ${fmtS(r.wall_s.median)}` : v.text;
 };
 const mdTable = (head, rows) => [`| ${head.join(" | ")} |`, `| ${head.map(() => "---").join(" | ")} |`, ...rows.map((r) => `| ${r.join(" | ")} |`)].join("\n");
 const mdGrid = (sid) => mdTable(["Tool", ...data.projects.map((p) => p.name)], grid(sid).map(({ tool, network, cells }) => [`${toolLabel(tool)}${network ? `, ${netLabel(network)}` : ""}`, ...cells.map(mdCell)]));
@@ -464,7 +472,7 @@ function indexMd() {
   } else {
     parts.push("Results are not published yet.", "");
   }
-  parts.push("## Rules", "", "1. Every tool is compared with Cargo's best native reuse, not only with an uncached build.", "2. Same compiler, profile, debug info, linker, and incremental settings, or a separately labelled row.", "3. Dedicated, quiet machines; at least ten interleaved runs; a Cargo-against-Cargo noise control.", "4. A tool is called faster only when its lead exceeds the noise. Otherwise: too close to call.", "5. Remote caches share one backend per protocol behind the same simulated network, for every tool.", "6. Latest releases, with settings reviewed by each tool's maintainers.", "7. Real projects pinned by commit, chosen in public before any results.", "8. No overall score. Raw data, failures, and changes are published.", "");
+  parts.push("## Rules", "", "1. Every tool is compared with plain Cargo and shown next to Cargo's own best reuse: one shared target directory, and target/ in a CI cache.", "2. Same compiler, profile, debug info, linker, and incremental settings, or a separately labelled row.", "3. Dedicated, quiet machines; at least ten interleaved runs, each compared with Cargo's run in the same round; a Cargo-against-Cargo noise control. CPU and memory include background daemons.", "4. Every edit must reach the built program, or the result is marked incorrect.", "5. A tool is called faster only when its lead exceeds the noise. Otherwise: too close to call.", "6. Remote caches share one backend per protocol behind the same simulated network, for every tool.", "7. Latest releases, with settings reviewed by each tool's maintainers.", "8. Real projects pinned by commit, chosen in public before any results.", "9. No overall score. Raw data, failures, and changes are published.", "");
   parts.push("## Questions", "", ...FAQ.flatMap(([q, a]) => [`### ${q}`, "", a, ""]));
   return parts.join("\n");
 }

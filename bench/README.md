@@ -28,27 +28,62 @@ the version it finds. `run` takes:
 | `--max-load` | 1.0 | Waits until the 1-minute load average is below this before each run. |
 | `--drop-caches` | off | Drops the OS page cache before cold builds (needs `sudo`). |
 | `--no-aa` | off | Skips the Cargo-against-Cargo noise control. |
+| `--no-references` | off | Skips the Cargo reference rows. |
+| `--no-cgroups` | off | Counts CPU and memory by process session only. |
 | `--allow-draft` | off | Runs adapters their maintainers have not reviewed yet. |
 | `--work` | `/var/tmp/rbb` | Checkouts, stores, and the Cargo home. Needs tens of GB for large projects. |
 
 Each sample is appended to `samples.jsonl` as soon as it finishes, so an interrupted run
 keeps its data. Failed and timed-out builds stay in the file.
 
-## What it does
+## What keeps it apples to apples
 
-- **Interleaving.** Every round runs each tool once, in a new random order (`--seed`),
-  so drift on the machine spreads over all tools instead of landing on one.
+- **Paired, interleaved rounds.** Every round runs each tool once, in a new random order
+  (`--seed`). A tool's ratio is the median of its per-round ratios to Cargo's run in the
+  same round, with a 95% bootstrap interval, so machine drift during a run cancels out.
 - **Noise control.** A second Cargo entry, `cargo~aa`, runs as if it were another tool.
   Its spread against Cargo is the noise floor. A tool is called faster or slower only
-  when its 95% bootstrap interval clears that noise; otherwise the site says "too close
-  to call".
-- **Isolation.** Each tool has its own checkouts and its own store under `--work`; cold
-  scenarios empty the store and delete `target/`. Dependencies are fetched once with
-  `cargo fetch --locked` and builds run offline, so download speed is not measured.
-- **Metrics.** Wall time; user plus system CPU of every child process; peak memory as
-  the sum of RSS over the build's whole process session, sampled every 100 ms (on macOS,
-  the largest single process); allocated disk of `target/` and the tool's store; bytes
-  to and from the remote cache.
+  when its interval clears that noise; otherwise the site says "too close to call".
+- **Cargo's own best reuse is always measured.** Two reference rows run in every
+  scenario: `cargo-shared-target` (one `CARGO_TARGET_DIR` for every checkout) and
+  `cargo-ci-cache` (`target/` saved to and restored from the remote store, keyed on
+  `Cargo.lock` like Swatinem/rust-cache). A tool that only beats a cold Cargo shows it.
+  `--no-references` turns them off.
+- **Daemons are counted and reset.** On Linux each tool runs in its own cgroup, so CPU
+  and memory include background daemons, such as the sccache server, that a process
+  session misses. Memory is the cgroup's peak anonymous memory, sampled every 100 ms.
+  Before each sample the tool's `stop` hook runs and the cgroup is emptied, so nothing
+  warm carries over; a warm scenario's setup build leaves the daemon running, as on a
+  developer machine, and fresh CI machines start without one. On macOS the harness falls
+  back to the build's process session (recorded as `accounting` in the results).
+- **Isolation.** Each tool has its own checkouts and its own store under `--work`.
+  `XDG_CACHE_HOME` points into the store, so default cache locations are cleared for cold
+  runs and counted in disk. Dependencies are fetched once with `cargo fetch --locked` and
+  builds run offline, so download speed is not measured.
+- **Exact timing.** The harness blocks on the build's exit instead of polling, and a
+  separate thread samples memory, so wall time has no polling error.
+- **Correct output.** Edits append a `#[used]` static with a unique marker. The marker
+  must appear in the built binary, or the result is marked incorrect: a fast build that
+  left a stale binary does not count. The binary's size is compared with Cargo's; a
+  difference over 10% (stripped debug info, another codegen backend) is shown next to
+  the result.
+- **Same compiler.** The harness records `rustc -V` as each tool sees it. A tool on
+  another toolchain is labelled with it.
+- **Remote work counts until the last byte.** In `fresh-ci`, restore, build, and save
+  are all timed, including uploads a tool finishes in the background after its command
+  returns.
+
+For a reference run, also pass `--drop-caches`, pin the CPU governor to `performance`,
+disable turbo boost, and keep `--max-load` at its default.
+
+### Known limits
+
+- `du` cannot see reflinked (cloned) extents, so tools that clone files are over-counted
+  on disk, never under-counted.
+- Only the dev profile is measured; release builds are not yet a scenario.
+- Packet loss and TCP slow start are not simulated.
+- The harness's own transfer of CI-cache archives runs outside the tool's cgroup, so
+  that CPU is not counted (`tar` and `zstd` are).
 
 ## Scenarios
 
@@ -129,8 +164,7 @@ adapter by pull request; until then it carries `"draft": true` and needs
   "version": ["sccache", "--version"],
   "build": ["cargo", "build", "--locked"],
   "env": {"RUSTC_WRAPPER": "sccache", "SCCACHE_DIR": "{store}"},
-  "before_build": [["sccache", "--stop-server"]],
-  "after_build": [["sccache", "--stop-server"]],
+  "stop": [["sccache", "--stop-server"]],
   "clear_store": [],
   "remote": {"protocol": "s3", "env": {"SCCACHE_BUCKET": "{bucket}", "SCCACHE_ENDPOINT": "{s3_endpoint}"}},
   "remote_protocols": ["S3", "GCS", "Redis"],
@@ -144,7 +178,10 @@ adapter by pull request; until then it carries `"draft": true` and needs
 Placeholders: `{store}` (the tool's private cache directory, emptied for cold runs),
 `{tree}` (the checkout), `{work}`, `{cargo_home}`, `{project}`, and for remote caches
 `{s3_endpoint}`, `{bucket}`, `{s3_key}`, `{s3_secret}`, `{s3_region}`, `{http_endpoint}`, and
-`{reapi_endpoint}`. Optional flags:
+`{reapi_endpoint}`. `stop` stops the tool's daemons; `target_dir` says where its `target/` lives
+(default `{tree}/target`); `remote.protocol` is `s3` for tools that talk to the store
+themselves, or `archive` with `remote.paths` for tools whose remote is a CI cache.
+Optional flags:
 `baseline`, `tuist` (built by Tuist, marked on every page), `experimental`,
 `changes_codegen`, and `notes`.
 
@@ -158,7 +195,7 @@ Rules for adapters:
 
 ## Add a project
 
-Add an entry to `projects.json` with a pinned `commit` and its `parent`, a `leaf_file`
+Add an entry to `projects.json` with a pinned `commit` and its `parent`, the `bin` it builds, a `leaf_file`
 in a crate nothing depends on, and a `hub_file` in a crate many others depend on.
 Optional `churn_commits` sets how many commits `churn` builds (default 5).
 Projects are chosen in a public issue before results are seen, and are not swapped

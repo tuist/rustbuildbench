@@ -1,0 +1,17 @@
+{
+ "id": "cargo-shared-target",
+ "name": "Cargo, shared target directory",
+ "reference": true,
+ "category": "Cargo reference",
+ "repo": "rust-lang/cargo",
+ "license": "Apache-2.0 OR MIT",
+ "approach": "Plain Cargo with one CARGO_TARGET_DIR shared by every checkout, the reuse Cargo already offers across worktrees.",
+ "version": ["cargo", "--version"],
+ "build": ["cargo", "build", "--locked"],
+ "env": {"CARGO_TARGET_DIR": "{store}/target"},
+ "target_dir": "{store}/target",
+ "remote_protocols": [],
+ "prefetch": "no",
+ "gc_mode": "none",
+ "gc_policy": "Never collects; the shared target directory grows with every commit built."
+}

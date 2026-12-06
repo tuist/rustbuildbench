@@ -1,11 +1,5 @@
 [
- {"id": "ripgrep", "name": "ripgrep", "repo": "BurntSushi/ripgrep", "url": "https://github.com/BurntSushi/ripgrep",
-  "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f", "parent": "4a51093f78bfbef86d89275f4916fd6b6039fe9e",
-  "leaf_file": "crates/core/main.rs", "hub_file": "crates/matcher/src/lib.rs", "build_args": []},
- {"id": "cargo", "name": "cargo", "repo": "rust-lang/cargo", "url": "https://github.com/rust-lang/cargo",
-  "commit": "17f7fa48a1bc3040f13acd3dcc62f335db328c70", "parent": "6f76474b39fa60fa6d76d0d88838ad91ac1372f5",
-  "leaf_file": "src/bin/cargo/main.rs", "hub_file": "crates/cargo-util/src/lib.rs", "build_args": []},
- {"id": "nushell", "name": "nushell", "repo": "nushell/nushell", "url": "https://github.com/nushell/nushell",
-  "commit": "7894396bd1b0b63bd3f818375f92337b7411e06b", "parent": "5e79074610b5c92dbef3aab1852917063e29d52a",
-  "leaf_file": "src/main.rs", "hub_file": "crates/nu-protocol/src/lib.rs", "build_args": []}
+ {"id": "ripgrep", "name": "ripgrep", "repo": "BurntSushi/ripgrep", "url": "https://github.com/BurntSushi/ripgrep", "commit": "3e85c6c148fdce38a99ceeb9d2780dc7b03b4a4f", "parent": "4a51093f78bfbef86d89275f4916fd6b6039fe9e", "leaf_file": "crates/core/main.rs", "hub_file": "crates/matcher/src/lib.rs", "build_args": [], "bin": "rg"},
+ {"id": "cargo", "name": "cargo", "repo": "rust-lang/cargo", "url": "https://github.com/rust-lang/cargo", "commit": "17f7fa48a1bc3040f13acd3dcc62f335db328c70", "parent": "6f76474b39fa60fa6d76d0d88838ad91ac1372f5", "leaf_file": "src/bin/cargo/main.rs", "hub_file": "crates/cargo-util/src/lib.rs", "build_args": [], "bin": "cargo"},
+ {"id": "nushell", "name": "nushell", "repo": "nushell/nushell", "url": "https://github.com/nushell/nushell", "commit": "7894396bd1b0b63bd3f818375f92337b7411e06b", "parent": "5e79074610b5c92dbef3aab1852917063e29d52a", "leaf_file": "src/main.rs", "hub_file": "crates/nu-protocol/src/lib.rs", "build_args": [], "bin": "nu"}
 ]
